@@ -28,6 +28,7 @@ export default defineConfig(() => {
         },
       },
     ],
+    base: '/Alselm/',
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
