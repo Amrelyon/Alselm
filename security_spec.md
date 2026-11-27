@@ -1,0 +1,23 @@
+# Alselm Firestore Security Specification (Phase 0)
+
+## 1. Data Invariants
+1. **Owner-Only PII Isolation**: Email and PayPal email reside exclusively in `/users/{userId}/private/{docId}` and are readable/writable only by `request.auth.uid == userId`. Public `/users/{userId}` contains zero PII.
+2. **Deterministic Single Changeable Vote**: Every vote document ID in `/votes/{voteId}` must equal `incoming().targetKey + '_' + request.auth.uid`, and `incoming().uid == request.auth.uid`, guaranteeing at most one changeable vote per authenticated verified user per election, ballot, law, or court case.
+3. **Immutable Ownership & Timestamps**: `createdAt`, `authorUid` / `createdBy` / `uid` cannot be reassigned on updates; `createdAt == request.time` on create and `updatedAt == request.time` on update.
+4. **Recipient-Scoped Notifications**: `/notifications/{notificationId}` list and get queries are strictly restricted so `resource.data.recipientUid == request.auth.uid`.
+5. **Owner-Scoped Payments**: `/payments/{paymentId}` read and list queries are strictly restricted so `resource.data.uid == request.auth.uid`.
+6. **Parent-Verified Comments**: `/proposals/{proposalId}/comments/{commentId}` requires the parent `/proposals/{proposalId}` document to exist, and `isPosterReply == true` is only permitted if `request.auth.uid` matches the parent proposal's `authorUid`.
+
+## 2. Dirty Dozen Adversarial Payloads (All Must Return PERMISSION_DENIED)
+1. **Unauthenticated Write**: Writing to `/proposals/p1` with `request.auth == null`.
+2. **Unverified Email Write**: Writing to `/users/u1` with `request.auth.token.email_verified == false`.
+3. **PII Snooping Read**: User `u2` reading `/users/u1/private/account`.
+4. **Notification List Scraping**: User `u2` listing `/notifications` without `where('recipientUid', '==', 'u2')`.
+5. **Payment List Scraping**: User `u2` listing `/payments` without `where('uid', '==', 'u2')`.
+6. **Identity Spoofing on Proposal**: User `u1` creating `/proposals/p1` with `authorUid: "u2"`.
+7. **Duplicate / Spoofed Vote ID**: User `u1` creating `/votes/target1_u2` or `/votes/arbitraryId` where `voteId != targetKey + '_' + request.auth.uid`.
+8. **Shadow / Ghost Field Injection**: Creating `/entities/e1` with an extra undeclared field `isVerified: true`.
+9. **Oversized ID Poisoning**: Creating `/jurisdictions/<150-char-id>` or invalid characters in document ID.
+10. **Client Timestamp Forgery**: Creating `/proposals/p1` with `createdAt` set to a past client timestamp instead of `request.time`.
+11. **Poster Reply Spoofing**: Non-author `u2` posting a comment with `isPosterReply: true` on a proposal authored by `u1`.
+12. **Payment Amount Manipulation**: Creating `/payments/pay1` with `purpose: "candidacy_fee"` and `amountUsd: 0` or negative amount.

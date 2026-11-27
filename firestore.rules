@@ -1,0 +1,655 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() &&
+        request.auth.token.email == 'amrelyon@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 300 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidLevel(lvl) {
+      return lvl in ['global', 'national', 'city', 'district', 'family'];
+    }
+
+    function isValidDepartment(dept) {
+      return dept in ['Govern', 'Educate', 'Work', 'Social'];
+    }
+
+    function isValidBounds(b) {
+      return b is map
+        && b.keys().hasAll(['north', 'south', 'east', 'west'])
+        && b.keys().hasOnly(['north', 'south', 'east', 'west'])
+        && b.north is number && b.north >= -90 && b.north <= 90
+        && b.south is number && b.south >= -90 && b.south <= 90
+        && b.east is number && b.east >= -180 && b.east <= 180
+        && b.west is number && b.west >= -180 && b.west <= 180
+        && b.north >= b.south;
+    }
+
+    function isPointInJurisdictionBounds(lat, lng, b) {
+      return lat >= b.south && lat <= b.north
+        && ((b.west <= b.east && lng >= b.west && lng <= b.east)
+          || (b.west > b.east && (lng >= b.west || lng <= b.east)));
+    }
+
+    function isElectedLeaderProof(data, jLevel, jId) {
+      return exists(/databases/$(database)/documents/candidates/$(data.leaderCandidateId))
+        && exists(/databases/$(database)/documents/votes/$(data.leaderVoteId))
+        && get(/databases/$(database)/documents/candidates/$(data.leaderCandidateId)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/candidates/$(data.leaderCandidateId)).data.targetType == 'level_leader'
+        && get(/databases/$(database)/documents/candidates/$(data.leaderCandidateId)).data.level == jLevel
+        && get(/databases/$(database)/documents/candidates/$(data.leaderCandidateId)).data.scopeId == jId
+        && get(/databases/$(database)/documents/votes/$(data.leaderVoteId)).data.targetKey == ('elec_' + jLevel + '_' + jId)
+        && get(/databases/$(database)/documents/votes/$(data.leaderVoteId)).data.choice == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'universalId', 'displayName', 'photoURL', 'bio',
+          'countryId', 'countryName', 'cityId', 'cityName',
+          'districtId', 'districtName', 'familyId', 'familyName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() >= 6 && data.universalId.size() <= 32 && data.universalId.matches('^ALS-[A-Z0-9\\-]+$')))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 500))
+        && (!('countryId' in data) || (data.countryId is string && data.countryId.size() <= 128))
+        && (!('countryName' in data) || (data.countryName is string && data.countryName.size() <= 120))
+        && (!('cityId' in data) || (data.cityId is string && data.cityId.size() <= 128))
+        && (!('cityName' in data) || (data.cityName is string && data.cityName.size() <= 120))
+        && (!('districtId' in data) || (data.districtId is string && data.districtId.size() <= 128))
+        && (!('districtName' in data) || (data.districtName is string && data.districtName.size() <= 120))
+        && (!('familyId' in data) || (data.familyId is string && data.familyId.size() <= 128))
+        && (!('familyName' in data) || (data.familyName is string && data.familyName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJurisdiction(data) {
+      return data.keys().hasAll(['id', 'level', 'name', 'parentId', 'lat', 'lng', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'level', 'name', 'parentId', 'lat', 'lng',
+          'bounds', 'placeId', 'courtPinned', 'courtLat', 'courtLng',
+          'courtPinnedBy', 'leaderUid', 'leaderCandidateId', 'leaderVoteId',
+          'createdBy', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.level in ['national', 'city', 'district', 'family']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.parentId is string && data.parentId.size() >= 1 && data.parentId.size() <= 128
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && (!('bounds' in data) || isValidBounds(data.bounds))
+        && (!('placeId' in data) || (data.placeId is string && data.placeId.size() <= 256))
+        && (!('courtPinned' in data) || data.courtPinned is bool)
+        && (!('courtLat' in data) || (data.courtLat is number && data.courtLat >= -90 && data.courtLat <= 90))
+        && (!('courtLng' in data) || (data.courtLng is number && data.courtLng >= -180 && data.courtLng <= 180))
+        && (!('courtPinnedBy' in data) || (data.courtPinnedBy is string && data.courtPinnedBy.size() <= 128))
+        && (!('leaderUid' in data) || (data.leaderUid is string && data.leaderUid.size() <= 128))
+        && (!('leaderCandidateId' in data) || (data.leaderCandidateId is string && data.leaderCandidateId.size() <= 260))
+        && (!('leaderVoteId' in data) || (data.leaderVoteId is string && data.leaderVoteId.size() <= 300))
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEntity(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'level', 'scopeId', 'scopeName',
+          'department', 'lat', 'lng', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'level', 'scopeId', 'scopeName',
+          'department', 'lat', 'lng', 'leaderUid', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.description is string && data.description.size() <= 1000
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && isValidDepartment(data.department)
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && (!('leaderUid' in data) || (data.leaderUid is string && data.leaderUid.size() <= 128))
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEntityMembership(data) {
+      return data.keys().hasAll(['id', 'entityId', 'uid', 'displayName', 'status', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'entityId', 'uid', 'displayName', 'photoURL',
+          'status', 'role', 'invitedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.entityId)
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.status in ['pending', 'invited', 'approved', 'rejected']
+        && data.role in ['member', 'leader']
+        && (!('invitedBy' in data) || (data.invitedBy is string && data.invitedBy.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCandidate(data) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'level', 'scopeId', 'uid', 'displayName',
+          'manifesto', 'steps', 'paidYear', 'amountUsd', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'level', 'scopeId', 'entityId', 'uid',
+          'displayName', 'photoURL', 'manifesto', 'steps', 'paymentId',
+          'paymentProvider', 'paidYear', 'amountUsd', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.targetType in ['level_leader', 'entity_leader']
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.manifesto is string && data.manifesto.size() >= 1 && data.manifesto.size() <= 1500
+        && data.steps is list && data.steps.size() <= 10
+        && (data.steps.size() == 0 || data.steps[0] is map)
+        && (!('paymentId' in data) || (data.paymentId is string && data.paymentId.size() <= 128))
+        && (!('paymentProvider' in data) || data.paymentProvider == 'alirada')
+        && data.paidYear is number && data.paidYear >= 2024 && data.paidYear <= 2100
+        && data.amountUsd is number && data.amountUsd >= 0 && data.amountUsd <= 100000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVote(data) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'targetKey', 'level', 'scopeId',
+          'choice', 'uid', 'voterName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'targetKey', 'level', 'scopeId', 'unitKey',
+          'choice', 'uid', 'voterName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.targetType in ['election', 'proposal', 'ballot']
+        && data.targetKey is string && data.targetKey.size() >= 1 && data.targetKey.size() <= 160 && data.targetKey.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && (!('unitKey' in data) || (data.unitKey is string && data.unitKey.size() <= 128))
+        && data.choice is string && data.choice.size() >= 1 && data.choice.size() <= 160
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.voterName is string && data.voterName.size() >= 1 && data.voterName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProposal(data) {
+      return data.keys().hasAll([
+          'id', 'kind', 'level', 'scopeId', 'scopeName', 'title', 'summary',
+          'steps', 'ballotOptions', 'taggedUserIds', 'taggedUsersSummary',
+          'status', 'authorUid', 'authorName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'kind', 'level', 'scopeId', 'scopeName', 'department', 'entityId',
+          'title', 'summary', 'steps', 'ballotOptions', 'taggedUserIds',
+          'taggedUsersSummary', 'status', 'authorUid', 'authorName',
+          'authorPhoto', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.kind in [
+          'majority_law', 'sovereign_law', 'court_case', 'command', 'report',
+          'force_command', 'force_report', 'department_discussion', 'entity_discussion'
+        ]
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && (!('department' in data) || (data.department is string && data.department.size() <= 40))
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 3000
+        && data.steps is list && data.steps.size() <= 15
+        && (data.steps.size() == 0 || data.steps[0] is map)
+        && data.ballotOptions is list && data.ballotOptions.size() <= 8
+        && (data.ballotOptions.size() == 0 || data.ballotOptions[0] is map)
+        && data.taggedUserIds is list && data.taggedUserIds.size() <= 20
+        && (data.taggedUserIds.size() == 0 || data.taggedUserIds[0] is string)
+        && data.taggedUsersSummary is list && data.taggedUsersSummary.size() <= 20
+        && (data.taggedUsersSummary.size() == 0 || data.taggedUsersSummary[0] is string)
+        && data.status in ['open', 'settled', 'approved', 'rejected', 'reported']
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['id', 'proposalId', 'authorUid', 'authorName', 'text', 'isPosterReply', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'proposalId', 'authorUid', 'authorName', 'authorPhoto',
+          'text', 'parentCommentId', 'isPosterReply', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.proposalId)
+        && data.authorUid is string && data.authorUid == request.auth.uid && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 1000))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && (!('parentCommentId' in data) || (data.parentCommentId is string && data.parentCommentId.size() <= 128))
+        && data.isPosterReply is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidForceMember(data) {
+      return data.keys().hasAll([
+          'id', 'level', 'scopeId', 'uid', 'displayName', 'role',
+          'totalFundedUsd', 'joinedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'level', 'scopeId', 'uid', 'displayName', 'photoURL',
+          'role', 'totalFundedUsd', 'joinedAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.role in ['member', 'commander']
+        && data.totalFundedUsd is number && data.totalFundedUsd >= 0 && data.totalFundedUsd <= 10000000
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRecord(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'purpose', 'level', 'scopeId', 'amountUsd',
+          'currency', 'orderId', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'provider', 'purpose', 'level', 'scopeId', 'amountUsd',
+          'currency', 'orderId', 'aliradaRefCode', 'aliradaOrderNumber',
+          'externalOrderId', 'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && (!('provider' in data) || data.provider == 'alirada')
+        && data.purpose in ['candidacy_fee', 'force_funding']
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.amountUsd is number && data.amountUsd >= 1 && data.amountUsd <= 1000000
+        && data.currency == 'PTS'
+        && (data.purpose != 'candidacy_fee' || data.amountUsd == 60)
+        && data.orderId is string && data.orderId.size() >= 2 && data.orderId.size() <= 128
+        && (!('aliradaRefCode' in data) || (data.aliradaRefCode is string && data.aliradaRefCode.size() <= 64))
+        && (!('aliradaOrderNumber' in data) || (data.aliradaOrderNumber is string && data.aliradaOrderNumber.size() <= 128))
+        && (!('externalOrderId' in data) || (data.externalOrderId is string && data.externalOrderId.size() <= 128))
+        && data.status == 'COMPLETED'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'id', 'recipientUid', 'senderUid', 'senderName', 'type',
+          'title', 'message', 'level', 'scopeId', 'read', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'recipientUid', 'senderUid', 'senderName', 'type',
+          'title', 'message', 'level', 'scopeId', 'proposalId',
+          'entityId', 'read', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.recipientUid)
+        && data.senderUid is string && data.senderUid == request.auth.uid && isValidId(data.senderUid)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && data.type in ['court_tag', 'command_tag', 'report_tag', 'entity_invite', 'reply']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && (!('proposalId' in data) || (data.proposalId is string && data.proposalId.size() <= 128))
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Public Citizen Profiles (PII-free)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(userId) && isVerified() && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && 'universalId' in incoming()
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerified() && (isOwner(userId) || isAdmin())
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && (!('universalId' in existing()) || ('universalId' in incoming() && incoming().universalId == existing().universalId))
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'photoURL', 'bio',
+            'countryId', 'countryName', 'cityId', 'cityName',
+            'districtId', 'districtName', 'familyId', 'familyName',
+            'updatedAt'
+          ]) ||
+          (!('universalId' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['universalId', 'updatedAt']))
+        );
+
+      // Private PII subcollection strictly owner-only
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(docId) && isVerified() && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && isVerified() && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      }
+    }
+
+    // Jurisdictions (Countries, Cities, Districts, Families + Territory Bounds + Leader-Pinned Courts)
+    match /jurisdictions/{jurisdictionId} {
+      allow get: if isValidId(jurisdictionId);
+      allow list: if resource.data.level in ['national', 'city', 'district', 'family'];
+      allow create: if isValidId(jurisdictionId) && isVerified()
+        && isValidJurisdiction(incoming())
+        && incoming().id == jurisdictionId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          !('courtPinned' in incoming()) ||
+          incoming().courtPinned == false ||
+          (incoming().courtPinned == true
+            && 'courtLat' in incoming()
+            && 'courtLng' in incoming()
+            && 'courtPinnedBy' in incoming()
+            && incoming().courtPinnedBy == request.auth.uid
+            && 'leaderUid' in incoming()
+            && incoming().leaderUid == request.auth.uid
+            && 'leaderCandidateId' in incoming()
+            && isValidId(incoming().leaderCandidateId)
+            && 'leaderVoteId' in incoming()
+            && isValidId(incoming().leaderVoteId)
+            && (!('bounds' in incoming()) || isPointInJurisdictionBounds(incoming().courtLat, incoming().courtLng, incoming().bounds))
+            && isElectedLeaderProof(incoming(), incoming().level, incoming().id))
+        );
+      allow update: if isValidId(jurisdictionId) && isVerified()
+        && isValidJurisdiction(incoming())
+        && incoming().id == existing().id
+        && incoming().level == existing().level
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          ((existing().createdBy == request.auth.uid || !('bounds' in existing()))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'parentId', 'lat', 'lng', 'bounds', 'placeId', 'courtPinned'
+            ])
+            && (!('courtPinned' in incoming())
+              || incoming().courtPinned == false
+              || ('courtPinned' in existing() && existing().courtPinned == true))) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+              'courtPinned', 'courtLat', 'courtLng', 'courtPinnedBy',
+              'leaderUid', 'leaderCandidateId', 'leaderVoteId', 'bounds'
+            ])
+            && 'courtPinned' in incoming() && incoming().courtPinned == true
+            && 'courtPinnedBy' in incoming() && incoming().courtPinnedBy == request.auth.uid
+            && 'leaderUid' in incoming() && incoming().leaderUid == request.auth.uid
+            && 'leaderCandidateId' in incoming() && isValidId(incoming().leaderCandidateId)
+            && 'leaderVoteId' in incoming() && isValidId(incoming().leaderVoteId)
+            && 'courtLat' in incoming() && 'courtLng' in incoming()
+            && (!('bounds' in existing()) || ('bounds' in incoming() && incoming().bounds == existing().bounds))
+            && (!('bounds' in incoming()) || isPointInJurisdictionBounds(incoming().courtLat, incoming().courtLng, incoming().bounds))
+            && isElectedLeaderProof(incoming(), existing().level, existing().id))
+        );
+    }
+
+    // Entities (Map-pinned at all 5 levels)
+    match /entities/{entityId} {
+      allow get: if isValidId(entityId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(entityId) && isVerified()
+        && isValidEntity(incoming())
+        && incoming().id == entityId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(entityId) && isVerified()
+        && isValidEntity(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          ((existing().createdBy == request.auth.uid || existing().leaderUid == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'lat', 'lng', 'leaderUid', 'updatedAt'])) ||
+          (exists(/databases/$(database)/documents/entityMembers/$(existing().id + '_' + request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['leaderUid', 'updatedAt']))
+        );
+    }
+
+    // Entity Memberships (requests, invites, approvals)
+    match /entityMembers/{membershipId} {
+      allow get: if isValidId(membershipId);
+      allow list: if resource.data.status in ['pending', 'invited', 'approved', 'rejected'];
+      allow create: if isValidId(membershipId) && isVerified()
+        && isValidEntityMembership(incoming())
+        && incoming().id == membershipId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/entities/$(incoming().entityId))
+        && (
+          (incoming().uid == request.auth.uid && incoming().status in ['pending', 'approved']) ||
+          (incoming().status == 'invited' && incoming().invitedBy == request.auth.uid)
+        );
+      allow update: if isValidId(membershipId) && isVerified()
+        && isValidEntityMembership(incoming())
+        && incoming().id == existing().id
+        && incoming().entityId == existing().entityId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().uid == request.auth.uid && existing().status == 'invited'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'updatedAt'])
+            && (get(/databases/$(database)/documents/entities/$(existing().entityId)).data.createdBy == request.auth.uid
+              || get(/databases/$(database)/documents/entities/$(existing().entityId)).data.leaderUid == request.auth.uid))
+        );
+    }
+
+    // Candidates (Level Leader & Entity Leader)
+    match /candidates/{candidateId} {
+      allow get: if isValidId(candidateId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(candidateId) && isVerified()
+        && isValidCandidate(incoming())
+        && incoming().id == candidateId
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (incoming().targetType == 'entity_leader'
+          || (incoming().amountUsd == 60 && incoming().paymentId is string
+            && exists(/databases/$(database)/documents/payments/$(incoming().paymentId))));
+      allow update: if isValidId(candidateId) && isVerified()
+        && (existing().uid == request.auth.uid || isAdmin())
+        && isValidCandidate(incoming())
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['manifesto', 'steps', 'displayName', 'photoURL']);
+    }
+
+    // Votes (1 changeable vote per user per target)
+    match /votes/{voteId} {
+      allow get: if isValidId(voteId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(voteId) && isVerified()
+        && isValidVote(incoming())
+        && incoming().id == voteId
+        && voteId == incoming().targetKey + '_' + request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(voteId) && isVerified()
+        && (existing().uid == request.auth.uid || isAdmin())
+        && isValidVote(incoming())
+        && incoming().id == existing().id
+        && incoming().targetKey == existing().targetKey
+        && incoming().targetType == existing().targetType
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['choice', 'unitKey', 'voterName', 'updatedAt']);
+    }
+
+    // Proposals (Laws, Court Cases, Commands, Reports, Force, Dept & Entity Discussions)
+    match /proposals/{proposalId} {
+      allow get: if isValidId(proposalId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(proposalId) && isVerified()
+        && isValidProposal(incoming())
+        && incoming().id == proposalId
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(proposalId) && isVerified()
+        && isValidProposal(incoming())
+        && incoming().id == existing().id
+        && incoming().kind == existing().kind
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status != 'settled'
+        && (
+          isAdmin() ||
+          (existing().authorUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'steps', 'ballotOptions', 'status', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      // Collapsible Comments & Poster Replies
+      match /comments/{commentId} {
+        allow get: if isValidId(proposalId) && isValidId(commentId);
+        allow list: if isValidId(proposalId) && resource.data.proposalId == proposalId;
+        allow create: if isValidId(proposalId) && isValidId(commentId) && isVerified()
+          && isValidComment(incoming())
+          && incoming().id == commentId
+          && incoming().proposalId == proposalId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/proposals/$(proposalId))
+          && (!incoming().isPosterReply ||
+            get(/databases/$(database)/documents/proposals/$(proposalId)).data.authorUid == request.auth.uid);
+      }
+    }
+
+    // Force Members & Funding
+    match /forceMembers/{memberId} {
+      allow get: if isValidId(memberId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(memberId) && isVerified()
+        && isValidForceMember(incoming())
+        && incoming().id == memberId
+        && incoming().joinedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(memberId) && isVerified()
+        && (existing().uid == request.auth.uid || isAdmin())
+        && isValidForceMember(incoming())
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().joinedAt == existing().joinedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['totalFundedUsd', 'role', 'displayName', 'photoURL', 'updatedAt']);
+    }
+
+    // Alirada C2P Payments (strictly owner-scoped)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isValidId(paymentId) && isVerified()
+        && isValidPaymentRecord(incoming())
+        && incoming().id == paymentId
+        && incoming().createdAt == request.time;
+    }
+
+    // Notifications (strictly recipient-scoped)
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && existing().recipientUid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+      allow create: if isValidId(notificationId) && isVerified()
+        && isValidNotification(incoming())
+        && incoming().id == notificationId
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId) && isVerified()
+        && existing().recipientUid == request.auth.uid
+        && isValidNotification(incoming())
+        && incoming().id == existing().id
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().senderUid == existing().senderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Alselm",
+  "description": "Multi-level global, national, city, district, and family civic governance, courts, law petitions, departments, and map-pinned entities platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

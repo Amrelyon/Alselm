@@ -1,0 +1,323 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public governance profile and four lower-level jurisdiction memberships for an Alselm citizen.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universalId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^ALS-[A-Z0-9\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "countryId": { "type": "string", "maxLength": 128 },
+        "countryName": { "type": "string", "maxLength": 120 },
+        "cityId": { "type": "string", "maxLength": 128 },
+        "cityName": { "type": "string", "maxLength": 120 },
+        "districtId": { "type": "string", "maxLength": 128 },
+        "districtName": { "type": "string", "maxLength": 120 },
+        "familyId": { "type": "string", "maxLength": 128 },
+        "familyName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII record isolated from public governance profiles.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "Jurisdiction": {
+      "title": "Jurisdiction",
+      "description": "Hierarchical jurisdiction unit (National country, City, District, or Family) with territory bounds and elected-leader Court coordinates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "level": { "type": "string", "enum": ["national", "city", "district", "family"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "bounds": {
+          "type": "object",
+          "description": "Geographic territory bounding box { north, south, east, west }.",
+          "properties": {
+            "north": { "type": "number" },
+            "south": { "type": "number" },
+            "east": { "type": "number" },
+            "west": { "type": "number" }
+          },
+          "required": ["north", "south", "east", "west"]
+        },
+        "placeId": { "type": "string", "maxLength": 256 },
+        "courtPinned": { "type": "boolean" },
+        "courtLat": { "type": "number" },
+        "courtLng": { "type": "number" },
+        "courtPinnedBy": { "type": "string", "maxLength": 128 },
+        "leaderUid": { "type": "string", "maxLength": 128 },
+        "leaderCandidateId": { "type": "string", "maxLength": 260 },
+        "leaderVoteId": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "level", "name", "parentId", "lat", "lng", "createdBy", "createdAt"]
+    },
+    "Entity": {
+      "title": "Entity",
+      "description": "Departmental entity pinned on the Google Map at any of the five governance levels.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "scopeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "department": { "type": "string", "enum": ["Govern", "Educate", "Work", "Social"] },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "leaderUid": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "level", "scopeId", "scopeName", "department", "lat", "lng", "createdBy", "createdAt", "updatedAt"]
+    },
+    "EntityMembership": {
+      "title": "EntityMembership",
+      "description": "Membership request, invitation, or approved membership for an entity.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "invited", "approved", "rejected"] },
+        "role": { "type": "string", "enum": ["member", "leader"] },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entityId", "uid", "displayName", "status", "role", "createdAt", "updatedAt"]
+    },
+    "Candidate": {
+      "title": "Candidate",
+      "description": "Registered election candidate for a Level Leader (60 pts via Alirada C2P) or Entity Leader.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["level_leader", "entity_leader"] },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "manifesto": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "steps": { "type": "array", "description": "Up to 10 campaign steps with text, video, image, and links." },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "paymentProvider": { "type": "string", "enum": ["alirada"] },
+        "paidYear": { "type": "number" },
+        "amountUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetType", "level", "scopeId", "uid", "displayName", "manifesto", "steps", "paidYear", "amountUsd", "createdAt"]
+    },
+    "Vote": {
+      "title": "Vote",
+      "description": "Deterministic single changeable vote keyed by targetKey_uid across all elections and ballots.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["election", "proposal", "ballot"] },
+        "targetKey": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "unitKey": { "type": "string", "maxLength": 128 },
+        "choice": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "voterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetType", "targetKey", "level", "scopeId", "choice", "uid", "voterName", "createdAt", "updatedAt"]
+    },
+    "Proposal": {
+      "title": "Proposal",
+      "description": "Law petition, court case, command, report, force directive, department policy, or entity discussion thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "majority_law",
+            "sovereign_law",
+            "court_case",
+            "command",
+            "report",
+            "force_command",
+            "force_report",
+            "department_discussion",
+            "entity_discussion"
+          ]
+        },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "scopeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 40 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 3000 },
+        "steps": { "type": "array", "description": "Up to 15 step-by-step guide entries with text, video, image, and links." },
+        "ballotOptions": { "type": "array", "description": "Up to 8 ballot options for policy or decision voting." },
+        "taggedUserIds": { "type": "array", "description": "Up to 20 tagged member UIDs strictly from this level." },
+        "taggedUsersSummary": { "type": "array", "description": "Up to 20 display names matching tagged member UIDs." },
+        "status": { "type": "string", "enum": ["open", "settled", "approved", "rejected", "reported"] },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorPhoto": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "kind", "level", "scopeId", "scopeName", "title", "summary", "steps", "ballotOptions", "taggedUserIds", "taggedUsersSummary", "status", "authorUid", "authorName", "createdAt", "updatedAt"]
+    },
+    "ProposalComment": {
+      "title": "ProposalComment",
+      "description": "Collapsible comment and poster reply inside a proposal or entity discussion thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "proposalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorPhoto": { "type": "string", "maxLength": 1000 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "parentCommentId": { "type": "string", "maxLength": 128 },
+        "isPosterReply": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "proposalId", "authorUid", "authorName", "text", "isPosterReply", "createdAt"]
+    },
+    "ForceMember": {
+      "title": "ForceMember",
+      "description": "Joined Force member and total funding contributed for a level.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "role": { "type": "string", "enum": ["member", "commander"] },
+        "totalFundedUsd": { "type": "number" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "level", "scopeId", "uid", "displayName", "role", "totalFundedUsd", "joinedAt", "updatedAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Alirada C2P payment receipt for leadership candidacy.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "provider": { "type": "string", "enum": ["alirada"] },
+        "purpose": { "type": "string", "enum": ["candidacy_fee", "force_funding"] },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amountUsd": { "type": "number" },
+        "currency": { "type": "string", "enum": ["PTS"] },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "aliradaRefCode": { "type": "string", "maxLength": 64 },
+        "aliradaOrderNumber": { "type": "string", "maxLength": 128 },
+        "externalOrderId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["COMPLETED"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "purpose", "level", "scopeId", "amountUsd", "currency", "orderId", "status", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Tagged member notification for court cases, commands, reports, and entity invitations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["court_tag", "command_tag", "report_tag", "entity_invite", "reply"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "proposalId": { "type": "string", "maxLength": 128 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "senderUid", "senderName", "type", "title", "message", "level", "scopeId", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public citizen profile and selected jurisdiction belongings."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private PII isolated from public reads."
+    },
+    "/jurisdictions/{jurisdictionId}": {
+      "schema": { "$ref": "#/entities/Jurisdiction" },
+      "description": "Countries, cities, districts, and families with map court pins."
+    },
+    "/entities/{entityId}": {
+      "schema": { "$ref": "#/entities/Entity" },
+      "description": "Map-pinned departmental entities across all five governance levels."
+    },
+    "/entityMembers/{membershipId}": {
+      "schema": { "$ref": "#/entities/EntityMembership" },
+      "description": "Entity join requests, invitations, and approved memberships."
+    },
+    "/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/Candidate" },
+      "description": "Level leader and entity leader candidates."
+    },
+    "/votes/{voteId}": {
+      "schema": { "$ref": "#/entities/Vote" },
+      "description": "Deterministic single changeable votes per user per target."
+    },
+    "/proposals/{proposalId}": {
+      "schema": { "$ref": "#/entities/Proposal" },
+      "description": "Laws, court cases, commands, reports, force directives, department & entity discussions."
+    },
+    "/proposals/{proposalId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/ProposalComment" },
+      "description": "Collapsible comments and poster replies on proposals."
+    },
+    "/forceMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/ForceMember" },
+      "description": "Force membership and funding totals per level."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Alirada C2P payment records for candidate fees."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Recipient-scoped notifications when members are tagged or invited."
+    }
+  }
+}

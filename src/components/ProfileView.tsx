@@ -1,0 +1,797 @@
+import { useEffect, useState } from 'react';
+import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import { Check, Compass, Copy, Fingerprint, Globe2, LogOut, MapPin, Receipt, Save, Shield, User } from 'lucide-react';
+import { fallbackBoundsForLevel, isPointInBounds, normalizeBoundsLiteral } from '../lib/geoUtils';
+import {
+  createJurisdiction,
+  repairJurisdictionTerritory,
+  updateUserProfile,
+} from '../lib/governanceService';
+import { generateUniversalId } from '../lib/universalId';
+import { GeoBounds, Jurisdiction, PaymentRecord, UserProfile } from '../types/governance';
+import {
+  HierarchySelectionResult,
+  JurisdictionMapPicker,
+  PickerMode,
+  SelectedPlaceResult,
+} from './JurisdictionMapPicker';
+
+interface ProfileViewProps {
+  userProfile: UserProfile | null;
+  userEmail?: string | null;
+  jurisdictions: Jurisdiction[];
+  payments: PaymentRecord[];
+  onSignIn: () => void;
+  onSignOut: () => void;
+}
+
+export function ProfileView({
+  userProfile,
+  userEmail,
+  jurisdictions,
+  payments,
+  onSignIn,
+  onSignOut,
+}: ProfileViewProps) {
+  const placesLib = useMapsLibrary('places');
+
+  const [displayName, setDisplayName] = useState(userProfile?.displayName || '');
+  const [photoURL, setPhotoURL] = useState(userProfile?.photoURL || '');
+  const [bio, setBio] = useState(userProfile?.bio || '');
+  const [countryId, setCountryId] = useState(userProfile?.countryId || '');
+  const [cityId, setCityId] = useState(userProfile?.cityId || '');
+  const [districtId, setDistrictId] = useState(userProfile?.districtId || '');
+  const [familyId, setFamilyId] = useState(userProfile?.familyId || '');
+
+  const [addingLevel, setAddingLevel] = useState<PickerMode | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [copiedUniversalId, setCopiedUniversalId] = useState(false);
+  const [mapNotice, setMapNotice] = useState<string | null>(null);
+
+  // Sync form state when user signs in or switches accounts
+  useEffect(() => {
+    if (!userProfile) return;
+    setDisplayName(userProfile.displayName || '');
+    setPhotoURL(userProfile.photoURL || '');
+    setBio(userProfile.bio || '');
+    setCountryId(userProfile.countryId || '');
+    setCityId(userProfile.cityId || '');
+    setDistrictId(userProfile.districtId || '');
+    setFamilyId(userProfile.familyId || '');
+  }, [userProfile?.uid]);
+
+  if (!userProfile) {
+    return (
+      <div className="max-w-2xl mx-auto py-12">
+        <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-8 text-center space-y-5">
+          <div className="w-14 h-14 rounded-full bg-[#D4AF37]/15 text-[#B38714] dark:text-[#D4AF37] flex items-center justify-center mx-auto">
+            <User className="w-7 h-7" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="font-cinzel text-2xl font-semibold text-stone-900 dark:text-stone-100">
+              Citizen Identity & Belonging
+            </h2>
+            <p className="text-sm text-stone-600 dark:text-stone-300 max-w-md mx-auto leading-relaxed">
+              Sign in with Google to configure your Country, City, District, and Family belongings, cast changeable votes, file petitions, and run for office.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-sm transition-colors cursor-pointer"
+          >
+            Sign in with Google
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const universalId = userProfile.universalId || generateUniversalId(userProfile.uid);
+
+  const handleCopyUniversalId = async () => {
+    try {
+      await navigator.clipboard.writeText(universalId);
+      setCopiedUniversalId(true);
+      window.setTimeout(() => setCopiedUniversalId(false), 2000);
+    } catch {
+      // Clipboard API blocked
+    }
+  };
+
+  const countries = jurisdictions.filter((j) => j.level === 'national');
+  const cities = jurisdictions.filter((j) => j.level === 'city' && (!countryId || j.parentId === countryId));
+  const districts = jurisdictions.filter((j) => j.level === 'district' && (!cityId || j.parentId === cityId));
+  const families = jurisdictions.filter((j) => j.level === 'family' && (!districtId || j.parentId === districtId));
+
+  const lookupGoogleTerritory = async (
+    textQuery: string,
+    includedType: 'country' | 'locality',
+    fallback: { lat: number; lng: number }
+  ): Promise<{ lat: number; lng: number; bounds: GeoBounds; placeId?: string }> => {
+    const level = includedType === 'country' ? 'national' : 'city';
+    const fbBounds = fallbackBoundsForLevel(fallback.lat, fallback.lng, level);
+    if (!placesLib) return { ...fallback, bounds: fbBounds };
+    try {
+      const { places } = await placesLib.Place.searchByText({
+        textQuery,
+        fields: ['id', 'displayName', 'location', 'viewport'],
+        includedType,
+        maxResultCount: 1,
+      });
+      const first = places?.[0];
+      if (first?.location) {
+        const lat = first.location.lat();
+        const lng = first.location.lng();
+        const bounds = first.viewport
+          ? normalizeBoundsLiteral(first.viewport.toJSON())
+          : fallbackBoundsForLevel(lat, lng, level);
+        return { lat, lng, bounds, placeId: first.id };
+      }
+    } catch {
+      // ignore fallback
+    }
+    return { ...fallback, bounds: fbBounds };
+  };
+
+  const findOrCreateJurisdiction = async (
+    level: 'national' | 'city' | 'district' | 'family',
+    name: string,
+    parentId: string,
+    lat: number,
+    lng: number,
+    allowExistingMatch: boolean,
+    bounds?: GeoBounds,
+    placeId?: string
+  ): Promise<{ jurisdiction: Jurisdiction; createdNew: boolean }> => {
+    const normalized = name.trim().toLowerCase();
+    if (allowExistingMatch) {
+      const existing = jurisdictions.find(
+        (j) =>
+          j.level === level &&
+          j.name.trim().toLowerCase() === normalized &&
+          (level === 'national' || parentId === 'global' || j.parentId === parentId || j.parentId === 'global')
+      );
+      if (existing) {
+        const resolvedBounds = bounds || fallbackBoundsForLevel(lat, lng, level);
+        const centerOutOfBounds = !isPointInBounds({ lat: existing.lat, lng: existing.lng }, resolvedBounds);
+        const needsParentRepair =
+          parentId !== 'global' && existing.parentId === 'global';
+        if (!existing.bounds || centerOutOfBounds || needsParentRepair) {
+          const repaired = await repairJurisdictionTerritory(existing, {
+            parentId: needsParentRepair ? parentId : undefined,
+            lat,
+            lng,
+            bounds: resolvedBounds,
+            placeId,
+            resetCourtIfInvalid: centerOutOfBounds,
+          });
+          return { jurisdiction: repaired, createdNew: false };
+        }
+        return { jurisdiction: existing, createdNew: false };
+      }
+    }
+
+    const created = await createJurisdiction({
+      level,
+      name: name.trim(),
+      parentId,
+      lat,
+      lng,
+      bounds,
+      placeId,
+      uid: userProfile.uid,
+    });
+    return { jurisdiction: created, createdNew: true };
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setSavedNotice(false);
+    try {
+      const cObj = jurisdictions.find((c) => c.level === 'national' && c.id === countryId);
+      const ciObj = jurisdictions.find((c) => c.level === 'city' && c.id === cityId);
+      const dObj = jurisdictions.find((d) => d.level === 'district' && d.id === districtId);
+      const fObj = jurisdictions.find((f) => f.level === 'family' && f.id === familyId);
+
+      await updateUserProfile(userProfile.uid, {
+        displayName: displayName || userProfile.displayName,
+        photoURL,
+        bio,
+        countryId: cObj?.id || '',
+        countryName: cObj?.name || '',
+        cityId: ciObj?.id || '',
+        cityName: ciObj?.name || '',
+        districtId: dObj?.id || '',
+        districtName: dObj?.name || '',
+        familyId: fObj?.id || '',
+        familyName: fObj?.name || '',
+      });
+      setSavedNotice(true);
+      setMapNotice(null);
+      setTimeout(() => setSavedNotice(false), 3000);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSingleMapConfirm = async (result: SelectedPlaceResult) => {
+    if (!addingLevel || addingLevel === 'hierarchy') return;
+
+    if (addingLevel === 'national') {
+      const { jurisdiction, createdNew } = await findOrCreateJurisdiction(
+        'national',
+        result.name,
+        'global',
+        result.lat,
+        result.lng,
+        true,
+        result.bounds,
+        result.placeId
+      );
+      setCountryId(jurisdiction.id);
+      setCityId('');
+      setDistrictId('');
+      setFamilyId('');
+      setMapNotice(
+        `${createdNew ? 'Registered' : 'Selected'} Country territory "${jurisdiction.name}" from Google Maps. Click Save Profile to apply.`
+      );
+    } else if (addingLevel === 'city') {
+      let resolvedCountryId = countryId;
+      if (result.countryName) {
+        const targetCountryLower = result.countryName.trim().toLowerCase();
+        const currentCountry = countries.find((c) => c.id === resolvedCountryId);
+        if (!currentCountry || currentCountry.name.trim().toLowerCase() !== targetCountryLower) {
+          const matchedCountry = countries.find(
+            (c) => c.name.trim().toLowerCase() === targetCountryLower
+          );
+          if (matchedCountry) {
+            resolvedCountryId = matchedCountry.id;
+            setCountryId(matchedCountry.id);
+          } else {
+            const cGeo = await lookupGoogleTerritory(result.countryName, 'country', {
+              lat: result.lat,
+              lng: result.lng,
+            });
+            const { jurisdiction: countryDoc } = await findOrCreateJurisdiction(
+              'national',
+              result.countryName,
+              'global',
+              cGeo.lat,
+              cGeo.lng,
+              true,
+              cGeo.bounds,
+              cGeo.placeId
+            );
+            resolvedCountryId = countryDoc.id;
+            setCountryId(countryDoc.id);
+          }
+        }
+      }
+      const { jurisdiction, createdNew } = await findOrCreateJurisdiction(
+        'city',
+        result.name,
+        resolvedCountryId || 'global',
+        result.lat,
+        result.lng,
+        true,
+        result.bounds,
+        result.placeId
+      );
+      setCityId(jurisdiction.id);
+      setDistrictId('');
+      setFamilyId('');
+      setMapNotice(
+        `${createdNew ? 'Registered' : 'Selected'} City territory "${jurisdiction.name}" from Google Maps. Click Save Profile to apply.`
+      );
+    } else if (addingLevel === 'district') {
+      let resolvedCountryId = countryId;
+      if (result.countryName) {
+        const targetCountryLower = result.countryName.trim().toLowerCase();
+        const currentCountry = countries.find((c) => c.id === resolvedCountryId);
+        if (!currentCountry || currentCountry.name.trim().toLowerCase() !== targetCountryLower) {
+          const matchedCountry = countries.find(
+            (c) => c.name.trim().toLowerCase() === targetCountryLower
+          );
+          if (matchedCountry) {
+            resolvedCountryId = matchedCountry.id;
+            setCountryId(matchedCountry.id);
+          }
+        }
+      }
+      let resolvedCityId = cityId;
+      if (result.cityName) {
+        const targetCityLower = result.cityName.trim().toLowerCase();
+        const currentCity = jurisdictions.find((c) => c.level === 'city' && c.id === resolvedCityId);
+        if (!currentCity || currentCity.name.trim().toLowerCase() !== targetCityLower) {
+          const matchedCity = jurisdictions.find(
+            (c) => c.level === 'city' && c.name.trim().toLowerCase() === targetCityLower
+          );
+          if (matchedCity) {
+            resolvedCityId = matchedCity.id;
+            setCityId(matchedCity.id);
+            if (matchedCity.parentId !== 'global') {
+              resolvedCountryId = matchedCity.parentId;
+              setCountryId(matchedCity.parentId);
+            }
+          } else {
+            const ciGeo = await lookupGoogleTerritory(
+              result.countryName ? `${result.cityName}, ${result.countryName}` : result.cityName,
+              'locality',
+              { lat: result.lat, lng: result.lng }
+            );
+            const { jurisdiction: cityDoc } = await findOrCreateJurisdiction(
+              'city',
+              result.cityName,
+              resolvedCountryId || 'global',
+              ciGeo.lat,
+              ciGeo.lng,
+              true,
+              ciGeo.bounds,
+              ciGeo.placeId
+            );
+            resolvedCityId = cityDoc.id;
+            setCityId(cityDoc.id);
+          }
+        }
+      }
+      const { jurisdiction, createdNew } = await findOrCreateJurisdiction(
+        'district',
+        result.name,
+        resolvedCityId || resolvedCountryId || 'global',
+        result.lat,
+        result.lng,
+        true,
+        result.bounds,
+        result.placeId
+      );
+      setDistrictId(jurisdiction.id);
+      setFamilyId('');
+      setMapNotice(
+        `${createdNew ? 'Registered' : 'Selected'} District territory "${jurisdiction.name}" from Google Maps. Click Save Profile to apply.`
+      );
+    } else if (addingLevel === 'family') {
+      const parentId = districtId || cityId || countryId || 'global';
+      const { jurisdiction } = await findOrCreateJurisdiction(
+        'family',
+        result.name,
+        parentId,
+        result.lat,
+        result.lng,
+        false,
+        result.bounds
+      );
+      setFamilyId(jurisdiction.id);
+      setMapNotice(
+        `Registered Family "${jurisdiction.name}" with your selected map pin. Click Save Profile to apply.`
+      );
+    }
+
+    setAddingLevel(null);
+  };
+
+  const handleHierarchyMapConfirm = async (result: HierarchySelectionResult) => {
+    let nextCountryId = countryId;
+    let nextCityId = cityId;
+    let nextDistrictId = districtId;
+    const summaryParts: string[] = [];
+
+    if (result.country) {
+      const { jurisdiction } = await findOrCreateJurisdiction(
+        'national',
+        result.country.name,
+        'global',
+        result.country.lat,
+        result.country.lng,
+        true,
+        result.country.bounds,
+        result.country.placeId
+      );
+      nextCountryId = jurisdiction.id;
+      summaryParts.push(jurisdiction.name);
+    }
+
+    if (result.city) {
+      const { jurisdiction } = await findOrCreateJurisdiction(
+        'city',
+        result.city.name,
+        nextCountryId || 'global',
+        result.city.lat,
+        result.city.lng,
+        true,
+        result.city.bounds,
+        result.city.placeId
+      );
+      nextCityId = jurisdiction.id;
+      summaryParts.push(jurisdiction.name);
+    }
+
+    if (result.district) {
+      const { jurisdiction } = await findOrCreateJurisdiction(
+        'district',
+        result.district.name,
+        nextCityId || nextCountryId || 'global',
+        result.district.lat,
+        result.district.lng,
+        true,
+        result.district.bounds,
+        result.district.placeId
+      );
+      nextDistrictId = jurisdiction.id;
+      summaryParts.push(jurisdiction.name);
+    }
+
+    if (result.country) setCountryId(nextCountryId);
+    if (result.city) setCityId(nextCityId);
+    if (result.district) setDistrictId(nextDistrictId);
+    setFamilyId('');
+
+    setAddingLevel(null);
+    if (summaryParts.length > 0) {
+      setMapNotice(
+        `Applied territories from Google Maps: ${summaryParts.join(' → ')}. Now select or add your Family pin and click Save Profile.`
+      );
+    }
+  };
+
+  const selectedCountry = jurisdictions.find((j) => j.id === countryId);
+  const selectedCity = jurisdictions.find((j) => j.id === cityId);
+  const selectedDistrict = jurisdictions.find((j) => j.id === districtId);
+
+  const parentForPicker =
+    addingLevel === 'city'
+      ? selectedCountry
+      : addingLevel === 'district'
+      ? selectedCity || selectedCountry
+      : addingLevel === 'family'
+      ? selectedDistrict || selectedCity || selectedCountry
+      : undefined;
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-8">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-stone-200 dark:border-stone-800">
+        <div className="flex items-center gap-4">
+          {photoURL || userProfile.photoURL ? (
+            <img
+              src={photoURL || userProfile.photoURL}
+              alt={userProfile.displayName}
+              referrerPolicy="no-referrer"
+              className="w-16 h-16 rounded-full object-cover border border-[#D4AF37]/50"
+            />
+          ) : (
+            <div className="w-16 h-16 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 flex items-center justify-center font-cinzel text-xl font-bold text-[#B38714] dark:text-[#D4AF37]">
+              {userProfile.displayName.slice(0, 1).toUpperCase()}
+            </div>
+          )}
+          <div>
+            <h2 className="font-cinzel text-2xl font-semibold text-stone-900 dark:text-stone-100">
+              {userProfile.displayName}
+            </h2>
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              {userEmail || 'Verified Google Citizen'} · Level 5 Global Citizen
+            </p>
+            <div className="mt-1.5 flex items-center gap-2 text-xs">
+              <Fingerprint className="w-3.5 h-3.5 text-[#D4AF37]" />
+              <span className="text-stone-500 dark:text-stone-400">Universal ID:</span>
+              <span className="font-mono font-semibold tracking-wider text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                {universalId}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyUniversalId()}
+                aria-label="Copy Universal ID"
+                className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] cursor-pointer"
+              >
+                {copiedUniversalId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedUniversalId ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer self-start sm:self-auto"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          Sign Out
+        </button>
+      </div>
+
+      <form onSubmit={handleSaveProfile} className="space-y-6">
+        <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-5">
+          <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+            Personal Details & Avatar
+          </h3>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
+                Full Name
+              </label>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                required
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
+                Profile Picture URL
+              </label>
+              <input
+                type="url"
+                value={photoURL}
+                onChange={(e) => setPhotoURL(e.target.value)}
+                placeholder="https://..."
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
+                Universal ID (Assigned at Registration)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={universalId}
+                  readOnly
+                  className="w-full px-3.5 py-2 text-sm font-mono tracking-wider rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0B0D12]/80 text-[#9A740B] dark:text-[#D4AF37] select-all focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCopyUniversalId()}
+                  className="px-3 py-2 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 shrink-0 cursor-pointer"
+                >
+                  {copiedUniversalId ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
+                Civic Bio / Role Statement
+              </label>
+              <textarea
+                rows={2}
+                value={bio}
+                onChange={(e) => setBio(e.target.value)}
+                placeholder="Share your civic focus across your levels..."
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+            <div>
+              <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+                Your 5 Governance Levels of Belonging
+              </h3>
+              <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                Register your Country, City, and District directly via Google Maps, then add your Family by clicking its pin location on the map.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setAddingLevel(addingLevel === 'hierarchy' ? null : 'hierarchy')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37] transition-colors cursor-pointer"
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span>Locate via Google Maps</span>
+              </button>
+              <div className="hidden sm:flex items-center gap-1.5 text-xs font-medium text-[#9A740B] dark:text-[#D4AF37]">
+                <Globe2 className="w-4 h-4" />
+                <span>Global Included</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Country */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-stone-600 dark:text-stone-400">
+                  1. Country (National Level)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setAddingLevel('national')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#B38714] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                >
+                  <MapPin className="w-3 h-3" /> Google Map
+                </button>
+              </div>
+              <select
+                value={countryId}
+                onChange={(e) => {
+                  setCountryId(e.target.value);
+                  setCityId('');
+                  setDistrictId('');
+                  setFamilyId('');
+                }}
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
+              >
+                <option value="">Select Country...</option>
+                {countries.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* City */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-stone-600 dark:text-stone-400">
+                  2. City (City Level)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setAddingLevel('city')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#B38714] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                >
+                  <MapPin className="w-3 h-3" /> Google Map
+                </button>
+              </div>
+              <select
+                value={cityId}
+                onChange={(e) => {
+                  setCityId(e.target.value);
+                  setDistrictId('');
+                  setFamilyId('');
+                }}
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
+              >
+                <option value="">Select City...</option>
+                {cities.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* District */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-stone-600 dark:text-stone-400">
+                  3. District (District Level)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setAddingLevel('district')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#B38714] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                >
+                  <MapPin className="w-3 h-3" /> Google Map
+                </button>
+              </div>
+              <select
+                value={districtId}
+                onChange={(e) => {
+                  setDistrictId(e.target.value);
+                  setFamilyId('');
+                }}
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
+              >
+                <option value="">Select District...</option>
+                {districts.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Family */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-stone-600 dark:text-stone-400">
+                  4. Family (Family Level)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setAddingLevel('family')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#B38714] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                >
+                  <MapPin className="w-3 h-3" /> Pick Pin on Map
+                </button>
+              </div>
+              <select
+                value={familyId}
+                onChange={(e) => setFamilyId(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
+              >
+                <option value="">Select Family...</option>
+                {families.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {addingLevel && (
+            <JurisdictionMapPicker
+              key={addingLevel}
+              mode={addingLevel}
+              parentJurisdiction={parentForPicker}
+              onCancel={() => setAddingLevel(null)}
+              onConfirmSingle={handleSingleMapConfirm}
+              onConfirmHierarchy={handleHierarchyMapConfirm}
+            />
+          )}
+
+          {mapNotice && (
+            <div className="rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3.5 py-2.5 text-xs text-[#8A6708] dark:text-[#F4E7C1]">
+              {mapNotice}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
+              <Shield className="w-4 h-4 text-[#D4AF37]" />
+              <span>Your voting eligibility in National, City, District & Family elections follows these selections.</span>
+            </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-sm transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              {savedNotice ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+              {saving ? 'Saving...' : savedNotice ? 'Profile Saved' : 'Save Profile'}
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Payment Receipts (Alirada C2P) */}
+      <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <Receipt className="w-4 h-4 text-[#D4AF37]" />
+          <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+            Candidacy Payment Receipts (Alirada)
+          </h3>
+        </div>
+        {payments.length === 0 ? (
+          <p className="text-xs text-stone-500 dark:text-stone-400">
+            No payments recorded yet. Run as a leader candidate (60 pts via Alirada) to see your verified receipts here.
+          </p>
+        ) : (
+          <div className="divide-y divide-stone-200 dark:divide-stone-800">
+            {payments.map((p) => (
+              <div key={p.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                <div>
+                  <div className="font-medium text-stone-900 dark:text-stone-100">
+                    {p.purpose === 'candidacy_fee' ? 'Annual Leader Candidacy Fee' : 'Force Treasury Contribution'} · {p.level}
+                  </div>
+                  <div className="text-xs font-mono text-stone-500 dark:text-stone-400">
+                    Alirada C2P Order: {p.aliradaOrderNumber || p.orderId || p.externalOrderId || p.id}
+                    {p.aliradaRefCode ? ` · ${p.aliradaRefCode}` : ''}
+                  </div>
+                </div>
+                <div className="font-mono font-semibold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                  {p.amountUsd} PTS
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
