@@ -40,7 +40,14 @@ function makeId(prefix: string): string {
 
 export function sanitizeSteps(steps: GuideStep[]): GuideStep[] {
   return steps
-    .filter((s) => s.title.trim() || s.text.trim())
+    .filter(
+      (s) =>
+        s.title.trim() ||
+        s.text.trim() ||
+        safeExternalUrl(s.videoUrl) ||
+        safeExternalUrl(s.imageUrl) ||
+        safeExternalUrl(s.linkUrl)
+    )
     .slice(0, 15)
     .map((s) => {
       const cleaned: GuideStep = {

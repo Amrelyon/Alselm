@@ -88,25 +88,26 @@ export function CreateEntityModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl rounded-xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-stone-800 shadow-2xl overflow-hidden my-auto">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-stone-200 dark:border-stone-800">
-          <div className="flex items-center gap-2">
-            <MapPin className="w-4 h-4 text-[#D4AF37]" />
-            <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-xl bg-white dark:bg-[#131720] border border-stone-200 dark:border-stone-800 shadow-2xl overflow-hidden my-auto">
+        <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-stone-200 dark:border-stone-800 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <MapPin className="w-4 h-4 text-[#D4AF37] shrink-0" />
+            <h3 className="font-cinzel text-base sm:text-lg font-semibold text-stone-900 dark:text-stone-100 truncate">
               Create & Pin New Entity on World Map
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            aria-label="Close modal"
+            className="p-2 rounded-lg text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4 overflow-y-auto">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
@@ -205,7 +206,7 @@ export function CreateEntityModal({
             />
           </div>
 
-          <EntityLocationPickerMap coords={coords} onChange={setCoords} />
+          <EntityLocationPickerMap coords={coords} department={department} onChange={setCoords} />
 
           {error && (
             <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400">

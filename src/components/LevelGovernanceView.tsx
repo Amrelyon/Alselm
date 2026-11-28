@@ -45,7 +45,7 @@ import {
 } from '../types/governance';
 import { CourtTerritoryPicker } from './CourtTerritoryPicker';
 import { ProposalCard } from './ProposalCard';
-import { StepGuideBuilder, StepGuideViewer } from './StepGuide';
+import { LinkifiedText, StepGuideBuilder, StepGuideViewer } from './StepGuide';
 
 interface LevelGovernanceViewProps {
   level: GovernanceLevel;
@@ -534,7 +534,7 @@ export function LevelGovernanceView({
         </div>
 
         {/* 9-Tab Sub-Navigation */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {SUB_TABS.map((t) => (
             <button
               key={t.id}
@@ -931,7 +931,9 @@ export function LevelGovernanceView({
                         {count} {count === 1 ? 'vote' : 'votes'}
                       </span>
                     </div>
-                    <p className="text-sm text-stone-600 dark:text-stone-300">{c.manifesto}</p>
+                    <p className="text-sm text-stone-600 dark:text-stone-300 break-words">
+                      <LinkifiedText text={c.manifesto} />
+                    </p>
                     <StepGuideViewer steps={c.steps} />
                     <button
                       type="button"

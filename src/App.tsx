@@ -4,6 +4,7 @@ import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Bell,
+  BookOpen,
   Compass,
   Globe,
   Home,
@@ -23,6 +24,7 @@ import { EntityWorkspace } from './components/EntityWorkspace';
 import { GoogleTranslator } from './components/GoogleTranslator';
 import { LevelGovernanceView } from './components/LevelGovernanceView';
 import { ParticipationDirector } from './components/ParticipationDirector';
+import { PlatformGuideView } from './components/PlatformGuideView';
 import { ProfileView } from './components/ProfileView';
 import { WorldGovernanceMap } from './components/WorldGovernanceMap';
 import {
@@ -59,6 +61,7 @@ const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || '';
 type ActiveRoute =
   | { view: 'map' }
   | { view: 'director' }
+  | { view: 'guide' }
   | { view: 'profile' }
   | { view: 'notifications' }
   | { view: 'level'; level: GovernanceLevel; scopeId: string; scopeName: string; tab: LevelSubTab }
@@ -320,7 +323,7 @@ export default function App() {
 
   return (
     <APIProvider apiKey={MAPS_API_KEY} libraries={['marker', 'places', 'geocoding']} language="en" region="US">
-      <div className="min-h-screen flex flex-col md:flex-row bg-[#FAF9F5] dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100">
+      <div className="min-h-[100dvh] flex flex-col md:flex-row overflow-x-clip bg-[#FAF9F5] dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100">
         {/* Desktop Sidebar */}
         <aside className="hidden md:flex md:w-64 lg:w-72 md:flex-col md:fixed md:inset-y-0 border-r border-stone-200 dark:border-stone-800/90 bg-white dark:bg-[#10131B] z-30">
           <div className="p-5 border-b border-stone-200 dark:border-stone-800/90 flex items-center justify-between">
@@ -404,6 +407,19 @@ export default function App() {
               >
                 <Users className="w-4 h-4 shrink-0" />
                 <span className="truncate">Profile &amp; Belongings</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRoute({ view: 'guide' })}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                  route.view === 'guide'
+                    ? 'bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
+                    : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60'
+                }`}
+              >
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span className="truncate">Platform Guide</span>
               </button>
             </nav>
 
@@ -492,7 +508,7 @@ export default function App() {
         </aside>
 
         {/* Main Content Area */}
-        <div className="flex-1 md:pl-64 lg:pl-72 flex flex-col min-h-screen pb-20 md:pb-0">
+        <div className="flex-1 min-w-0 md:pl-64 lg:pl-72 flex flex-col min-h-[100dvh] pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0">
           {/* Maps Quota Defense Banner (Case A Demo Key) */}
           {mapsQuotaExceeded && (
             <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
@@ -511,29 +527,47 @@ export default function App() {
             </div>
           )}
 
-          {/* Mobile Top Header (compact, <=15% viewport height) */}
-          <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 py-3 border-b border-stone-200 dark:border-stone-800 bg-white/95 dark:bg-[#10131B]/95 backdrop-blur-sm">
+          {/* Mobile Top Header (compact, <=15% combined sticky height) */}
+          <header className="md:hidden sticky top-0 z-30 h-[52px] flex items-center justify-between gap-2 px-3.5 border-b border-stone-200 dark:border-stone-800 bg-white/95 dark:bg-[#10131B]/95 backdrop-blur-md">
             <button
               type="button"
-              onClick={() => setRoute({ view: 'map' })}
-              className="bg-transparent border-0 p-0 cursor-pointer"
+              onClick={() => {
+                setRoute({ view: 'map' });
+                setMobileMenuOpen(null);
+              }}
+              className="bg-transparent border-0 p-0 cursor-pointer shrink-0"
             >
               <BrandMark size="sm" />
             </button>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(mobileMenuOpen === 'translate' ? null : 'translate')}
+                aria-label="Translate page language"
+                className={`min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                  mobileMenuOpen === 'translate'
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
+                    : 'border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+                }`}
+              >
+                <Globe className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
                 aria-label="Toggle theme"
-                className="p-2 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-[#D4AF37]"
+                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-[#D4AF37] cursor-pointer"
               >
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
               <button
                 type="button"
-                onClick={() => setRoute({ view: 'notifications' })}
+                onClick={() => {
+                  setRoute({ view: 'notifications' });
+                  setMobileMenuOpen(null);
+                }}
                 aria-label="Notifications"
-                className="relative p-2 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300"
+                className="relative min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
                 {unreadNotifCount > 0 && (
@@ -545,8 +579,12 @@ export default function App() {
               {userProfile ? (
                 <button
                   type="button"
-                  onClick={() => setRoute({ view: 'profile' })}
-                  className="p-1 rounded-full border border-[#D4AF37]/50"
+                  onClick={() => {
+                    setRoute({ view: 'profile' });
+                    setMobileMenuOpen(null);
+                  }}
+                  aria-label="Profile"
+                  className="p-0.5 rounded-full border border-[#D4AF37]/50 cursor-pointer shrink-0"
                 >
                   {userProfile.photoURL ? (
                     <img
@@ -556,14 +594,16 @@ export default function App() {
                       className="w-7 h-7 rounded-full object-cover"
                     />
                   ) : (
-                    <UserIcon className="w-5 h-5 text-[#D4AF37]" />
+                    <div className="w-7 h-7 rounded-full bg-[#D4AF37]/20 text-[#9A740B] dark:text-[#D4AF37] flex items-center justify-center font-cinzel font-bold text-xs">
+                      {userProfile.displayName.slice(0, 1).toUpperCase()}
+                    </div>
                   )}
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleSignIn}
-                  className="px-3 py-1.5 rounded-lg bg-[#C59B27] text-stone-950 font-semibold text-xs whitespace-nowrap"
+                  className="px-2.5 min-h-[36px] rounded-lg bg-[#C59B27] text-stone-950 font-semibold text-xs whitespace-nowrap cursor-pointer"
                 >
                   Sign In
                 </button>
@@ -572,17 +612,30 @@ export default function App() {
           </header>
 
           {/* Desktop Top Utility Bar */}
-          <header className="hidden md:flex items-center justify-between gap-8 px-8 py-4 border-b border-stone-200 dark:border-stone-800/90 bg-white/70 dark:bg-[#10131B]/70 backdrop-blur-sm sticky top-0 z-20">
+          <header className="hidden md:flex items-center justify-between gap-6 px-8 py-3.5 border-b border-stone-200 dark:border-stone-800/90 bg-white/75 dark:bg-[#10131B]/75 backdrop-blur-sm sticky top-0 z-20">
             <div className="text-sm font-medium text-stone-600 dark:text-stone-300 whitespace-nowrap truncate">
               {route.view === 'map' && 'Interactive World Map of Courts & Entities'}
               {route.view === 'director' && 'Member Participation Director'}
+              {route.view === 'guide' && 'Platform Guide — How Alselm Works'}
               {route.view === 'profile' && 'Citizen Profile & Four Lower Belongings'}
               {route.view === 'notifications' && 'Tagged Dialogs & Court Notifications'}
               {route.view === 'level' && `${LEVEL_SPECS[route.level].label} · ${route.scopeName}`}
               {route.view === 'entity' && (activeEntity ? `${activeEntity.name} (${activeEntity.department})` : 'Entity Workspace')}
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setRoute({ view: 'guide' })}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  route.view === 'guide'
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
+                    : 'border-stone-200 dark:border-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                Guide
+              </button>
               <button
                 type="button"
                 onClick={() => setRoute({ view: 'director' })}
@@ -595,7 +648,7 @@ export default function App() {
           </header>
 
           {/* Viewport Body */}
-          <main className="flex-1 p-4 sm:p-6 lg:p-8">
+          <main className="flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8">
             {route.view === 'map' && (
               <div className="max-w-7xl mx-auto space-y-6">
                 <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
@@ -751,6 +804,15 @@ export default function App() {
               />
             )}
 
+            {route.view === 'guide' && (
+              <PlatformGuideView
+                onNavigateMap={() => setRoute({ view: 'map' })}
+                onNavigateProfile={() => setRoute({ view: 'profile' })}
+                onNavigateDirector={() => setRoute({ view: 'director' })}
+                onNavigateLevel={(lvl) => navigateToLevel(lvl)}
+              />
+            )}
+
             {route.view === 'entity' && activeEntity && (
               <EntityWorkspace
                 entity={activeEntity}
@@ -774,104 +836,141 @@ export default function App() {
           </main>
         </div>
 
-        {/* Mobile Bottom Navigation Bar */}
-        <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-stone-200 dark:border-stone-800 bg-white/95 dark:bg-[#10131B]/95 backdrop-blur-sm grid grid-cols-5 h-16">
-          <button
-            type="button"
-            onClick={() => {
-              setRoute({ view: 'map' });
-              setMobileMenuOpen(null);
-            }}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
-              route.view === 'map' ? 'text-[#B38714] dark:text-[#D4AF37]' : 'text-stone-500 dark:text-stone-400'
-            }`}
-          >
-            <MapIcon className="w-4 h-4" />
-            <span>Map</span>
-          </button>
+        {/* Mobile Sticky Bottom Navigation Bar */}
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-stone-200 dark:border-stone-800 bg-white/95 dark:bg-[#10131B]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="grid grid-cols-5">
+            <button
+              type="button"
+              onClick={() => {
+                setRoute({ view: 'map' });
+                setMobileMenuOpen(null);
+              }}
+              className={`min-h-[56px] w-full flex flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                route.view === 'map' && !mobileMenuOpen
+                  ? 'text-[#B38714] dark:text-[#D4AF37]'
+                  : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <MapIcon className="w-4 h-4 shrink-0" />
+              <span>Map</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(mobileMenuOpen === 'levels' ? null : 'levels')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
-              route.view === 'level' || mobileMenuOpen === 'levels'
-                ? 'text-[#B38714] dark:text-[#D4AF37]'
-                : 'text-stone-500 dark:text-stone-400'
-            }`}
-          >
-            <Layers className="w-4 h-4" />
-            <span>Levels</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(mobileMenuOpen === 'levels' ? null : 'levels')}
+              className={`min-h-[56px] w-full flex flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                route.view === 'level' || mobileMenuOpen === 'levels'
+                  ? 'text-[#B38714] dark:text-[#D4AF37]'
+                  : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <Layers className="w-4 h-4 shrink-0" />
+              <span>Levels</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setRoute({ view: 'director' });
-              setMobileMenuOpen(null);
-            }}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
-              route.view === 'director' ? 'text-[#B38714] dark:text-[#D4AF37]' : 'text-stone-500 dark:text-stone-400'
-            }`}
-          >
-            <Compass className="w-4 h-4" />
-            <span>Participate</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRoute({ view: 'director' });
+                setMobileMenuOpen(null);
+              }}
+              className={`min-h-[56px] w-full flex flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                route.view === 'director' && !mobileMenuOpen
+                  ? 'text-[#B38714] dark:text-[#D4AF37]'
+                  : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <Compass className="w-4 h-4 shrink-0" />
+              <span>Participate</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(mobileMenuOpen === 'translate' ? null : 'translate')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
-              mobileMenuOpen === 'translate' ? 'text-[#B38714] dark:text-[#D4AF37]' : 'text-stone-500 dark:text-stone-400'
-            }`}
-          >
-            <Globe className="w-4 h-4" />
-            <span>Language</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRoute({ view: 'guide' });
+                setMobileMenuOpen(null);
+              }}
+              className={`min-h-[56px] w-full flex flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                route.view === 'guide' && !mobileMenuOpen
+                  ? 'text-[#B38714] dark:text-[#D4AF37]'
+                  : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <BookOpen className="w-4 h-4 shrink-0" />
+              <span>Guide</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setRoute({ view: 'profile' });
-              setMobileMenuOpen(null);
-            }}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${
-              route.view === 'profile' ? 'text-[#B38714] dark:text-[#D4AF37]' : 'text-stone-500 dark:text-stone-400'
-            }`}
-          >
-            <UserIcon className="w-4 h-4" />
-            <span>Profile</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRoute({ view: 'profile' });
+                setMobileMenuOpen(null);
+              }}
+              className={`min-h-[56px] w-full flex flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                route.view === 'profile' && !mobileMenuOpen
+                  ? 'text-[#B38714] dark:text-[#D4AF37]'
+                  : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <UserIcon className="w-4 h-4 shrink-0" />
+              <span>Profile</span>
+            </button>
+          </div>
         </nav>
 
         {/* Mobile Levels / Language Sheet */}
         {mobileMenuOpen && (
-          <div className="md:hidden fixed inset-x-0 bottom-16 z-40 border-t border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 shadow-2xl space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="font-cinzel text-sm font-semibold text-stone-900 dark:text-stone-100">
-                {mobileMenuOpen === 'levels' ? 'Select Governance Level' : 'Google Page Translator'}
-              </span>
-              <button type="button" onClick={() => setMobileMenuOpen(null)}>
-                <X className="w-4 h-4 text-stone-500" />
-              </button>
-            </div>
-            {mobileMenuOpen === 'levels' ? (
-              <div className="grid grid-cols-1 gap-2">
-                {LEVEL_ORDER.map((lvl) => (
-                  <button
-                    key={lvl}
-                    type="button"
-                    onClick={() => navigateToLevel(lvl)}
-                    className="flex items-center justify-between px-3.5 py-2.5 rounded-lg border border-stone-200 dark:border-stone-800 text-sm font-medium text-stone-800 dark:text-stone-100"
-                  >
-                    <span>{LEVEL_SPECS[lvl].label}</span>
-                    <span className="font-mono text-xs text-[#D4AF37]">Tier {LEVEL_SPECS[lvl].rank}</span>
-                  </button>
-                ))}
+          <>
+            <button
+              type="button"
+              aria-label="Close mobile menu"
+              onClick={() => setMobileMenuOpen(null)}
+              className="md:hidden fixed inset-0 z-40 bg-black/40 border-0 p-0 cursor-default"
+            />
+            <div className="md:hidden fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-50 max-h-[65dvh] overflow-y-auto border-t border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 shadow-2xl space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-cinzel text-sm font-semibold text-stone-900 dark:text-stone-100">
+                  {mobileMenuOpen === 'levels' ? 'Select Governance Level' : 'Google Page Translator'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(null)}
+                  aria-label="Close panel"
+                  className="p-1.5 rounded-lg text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            ) : (
-              <GoogleTranslator />
-            )}
-          </div>
+              {mobileMenuOpen === 'levels' ? (
+                <div className="grid grid-cols-1 gap-2">
+                  {LEVEL_ORDER.map((lvl) => {
+                    const Icon = LEVEL_ICONS[lvl];
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => navigateToLevel(lvl)}
+                        className="flex items-center justify-between px-3.5 py-2.5 rounded-lg border border-stone-200 dark:border-stone-800 text-sm font-medium text-stone-800 dark:text-stone-100 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Icon className="w-4 h-4 text-[#D4AF37]" />
+                          <span>{LEVEL_SPECS[lvl].label}</span>
+                        </span>
+                        <span className="font-mono text-xs text-[#9A740B] dark:text-[#D4AF37]">
+                          Tier {LEVEL_SPECS[lvl].rank}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <GoogleTranslator />
+              )}
+            </div>
+          </>
         )}
 
         {/* Create & Pin Entity Modal */}

@@ -26,7 +26,7 @@ import {
   UserProfile,
   VoteRecord,
 } from '../types/governance';
-import { StepGuideViewer } from './StepGuide';
+import { LinkifiedText, StepGuideViewer } from './StepGuide';
 
 interface ProposalCardProps {
   proposal: Proposal;
@@ -171,8 +171,8 @@ export function ProposalCard({
         <h4 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100 leading-snug">
           {proposal.title}
         </h4>
-        <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed whitespace-pre-line">
-          {proposal.summary}
+        <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed whitespace-pre-line break-words">
+          <LinkifiedText text={proposal.summary} />
         </p>
       </div>
 
@@ -347,7 +347,9 @@ export function ProposalCard({
                         </button>
                       )}
                     </div>
-                    <p className="text-sm text-stone-600 dark:text-stone-300">{c.text}</p>
+                    <p className="text-sm text-stone-600 dark:text-stone-300 break-words">
+                      <LinkifiedText text={c.text} />
+                    </p>
 
                     {(repliesByParent[c.id] || []).map((rep) => (
                       <div
@@ -365,7 +367,9 @@ export function ProposalCard({
                             </span>
                           )}
                         </div>
-                        <p className="text-sm text-stone-600 dark:text-stone-300">{rep.text}</p>
+                        <p className="text-sm text-stone-600 dark:text-stone-300 break-words">
+                          <LinkifiedText text={rep.text} />
+                        </p>
                       </div>
                     ))}
                   </div>

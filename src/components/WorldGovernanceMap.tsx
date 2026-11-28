@@ -15,6 +15,7 @@ import { repairJurisdictionTerritory } from '../lib/governanceService';
 import {
   Candidate,
   CivicEntity,
+  DepartmentName,
   GeoBounds,
   GLOBAL_COURT_COORDS,
   GovernanceLevel,
@@ -22,6 +23,112 @@ import {
   LevelSubTab,
   VoteRecord,
 } from '../types/governance';
+
+export type MapPinFilterKey =
+  | 'all'
+  | 'court'
+  | 'territory'
+  | 'entity'
+  | 'entity_Govern'
+  | 'entity_Educate'
+  | 'entity_Work'
+  | 'entity_Social';
+
+export interface MapPinStyleSpec {
+  id: Exclude<MapPinFilterKey, 'all' | 'entity'>;
+  kind: 'court' | 'territory' | 'entity';
+  department?: DepartmentName;
+  label: string;
+  description: string;
+  background: string;
+  borderColor: string;
+  glyphColor: string;
+  infoWindowAccentHex: string;
+  textAccentClass: string;
+}
+
+export const MAP_PIN_LEGEND: MapPinStyleSpec[] = [
+  {
+    id: 'court',
+    kind: 'court',
+    label: 'Pinned Court',
+    description: 'Global Court and leader-pinned area courts',
+    background: '#D4AF37',
+    borderColor: '#8A6708',
+    glyphColor: '#111827',
+    infoWindowAccentHex: '#8A6708',
+    textAccentClass: 'text-[#8A6708] dark:text-[#D4AF37]',
+  },
+  {
+    id: 'territory',
+    kind: 'territory',
+    label: 'Territory (Pending Court)',
+    description: 'Registered areas awaiting an elected leader court pin',
+    background: '#1E293B',
+    borderColor: '#D4AF37',
+    glyphColor: '#D4AF37',
+    infoWindowAccentHex: '#334155',
+    textAccentClass: 'text-slate-700 dark:text-slate-300',
+  },
+  {
+    id: 'entity_Govern',
+    kind: 'entity',
+    department: 'Govern',
+    label: 'Entity · Govern',
+    description: 'Civic policy & governance department entities',
+    background: '#1D4ED8',
+    borderColor: '#1E3A8A',
+    glyphColor: '#FFFFFF',
+    infoWindowAccentHex: '#1D4ED8',
+    textAccentClass: 'text-blue-700 dark:text-blue-400',
+  },
+  {
+    id: 'entity_Educate',
+    kind: 'entity',
+    department: 'Educate',
+    label: 'Entity · Educate',
+    description: 'Schools, academies & knowledge entities',
+    background: '#059669',
+    borderColor: '#065F46',
+    glyphColor: '#FFFFFF',
+    infoWindowAccentHex: '#047857',
+    textAccentClass: 'text-emerald-700 dark:text-emerald-400',
+  },
+  {
+    id: 'entity_Work',
+    kind: 'entity',
+    department: 'Work',
+    label: 'Entity · Work',
+    description: 'Trade, enterprise & labor entities',
+    background: '#EA580C',
+    borderColor: '#9A3412',
+    glyphColor: '#FFFFFF',
+    infoWindowAccentHex: '#C2410C',
+    textAccentClass: 'text-orange-700 dark:text-orange-400',
+  },
+  {
+    id: 'entity_Social',
+    kind: 'entity',
+    department: 'Social',
+    label: 'Entity · Social',
+    description: 'Community welfare & social care entities',
+    background: '#BE123C',
+    borderColor: '#881337',
+    glyphColor: '#FFFFFF',
+    infoWindowAccentHex: '#BE123C',
+    textAccentClass: 'text-rose-700 dark:text-rose-400',
+  },
+];
+
+export function getMapPinStyle(
+  kind: 'court' | 'territory' | 'entity',
+  department?: string
+): MapPinStyleSpec {
+  if (kind === 'court') return MAP_PIN_LEGEND[0];
+  if (kind === 'territory') return MAP_PIN_LEGEND[1];
+  const deptMatch = MAP_PIN_LEGEND.find((item) => item.kind === 'entity' && item.department === department);
+  return deptMatch || MAP_PIN_LEGEND[2];
+}
 
 export interface MapMarkerNode {
   id: string;
@@ -31,7 +138,7 @@ export interface MapMarkerNode {
   level: GovernanceLevel;
   scopeId: string;
   scopeName: string;
-  department?: string;
+  department?: DepartmentName;
   description: string;
   lat: number;
   lng: number;
@@ -76,10 +183,7 @@ function GovernanceMarkerPin({
   const [markerRef, marker] = useAdvancedMarkerRef();
   const isCourt = node.kind === 'court';
   const isTerritory = node.kind === 'territory';
-
-  const pinBg = isCourt ? '#D4AF37' : isTerritory ? '#1E293B' : '#1E3A8A';
-  const pinBorder = isCourt ? '#8A6708' : isTerritory ? '#D4AF37' : '#0F172A';
-  const pinGlyph = isCourt ? '#111827' : isTerritory ? '#D4AF37' : '#F8FAFC';
+  const pinStyle = getMapPinStyle(node.kind, node.department);
 
   return (
     <>
@@ -93,10 +197,10 @@ function GovernanceMarkerPin({
         zIndex={isOpen ? 100 : isCourt ? 50 : 20}
       >
         <Pin
-          background={pinBg}
-          borderColor={pinBorder}
-          glyphColor={pinGlyph}
-          scale={node.level === 'global' ? 1.25 : isCourt ? 1.05 : 0.95}
+          background={pinStyle.background}
+          borderColor={pinStyle.borderColor}
+          glyphColor={pinStyle.glyphColor}
+          scale={node.level === 'global' && isCourt ? 1.25 : isCourt ? 1.05 : 0.95}
         />
       </AdvancedMarker>
 
@@ -113,7 +217,15 @@ function GovernanceMarkerPin({
             onMouseLeave={onHoverLeave}
             className="p-1.5 text-stone-900 space-y-2 max-w-[270px]"
           >
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8A6708]">
+            <div
+              className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider"
+              style={{ color: pinStyle.infoWindowAccentHex }}
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0 border"
+                style={{ backgroundColor: pinStyle.background, borderColor: pinStyle.borderColor }}
+                aria-hidden="true"
+              />
               {isCourt ? (
                 <Gavel className="w-3.5 h-3.5 shrink-0" />
               ) : isTerritory ? (
@@ -174,7 +286,7 @@ export function WorldGovernanceMap({
   const placesLib = useMapsLibrary('places');
 
   const [filterLevel, setFilterLevel] = useState<'all' | GovernanceLevel>('all');
-  const [filterKind, setFilterKind] = useState<'all' | 'court' | 'territory' | 'entity'>('all');
+  const [filterKind, setFilterKind] = useState<MapPinFilterKey>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -186,7 +298,7 @@ export function WorldGovernanceMap({
     Record<string, { lat: number; lng: number; bounds: GeoBounds; placeId?: string }>
   >({});
 
-  // Auto-resolve any legacy Firestore jurisdiction docs missing territory bounds (e.g. earlier Cairo-pinned docs)
+  // Auto-resolve any legacy Firestore jurisdiction docs missing territory bounds
   useEffect(() => {
     if (!placesLib || jurisdictions.length === 0) return;
 
@@ -391,11 +503,34 @@ export function WorldGovernanceMap({
     [entities]
   );
 
+  const countByLegendId = useMemo(() => {
+    const counts: Record<string, number> = {
+      court: courtNodes.length,
+      territory: territoryNodes.length,
+      entity_Govern: 0,
+      entity_Educate: 0,
+      entity_Work: 0,
+      entity_Social: 0,
+    };
+    for (const node of entityNodes) {
+      const style = getMapPinStyle('entity', node.department);
+      counts[style.id] = (counts[style.id] || 0) + 1;
+    }
+    return counts;
+  }, [courtNodes.length, territoryNodes.length, entityNodes]);
+
   const allNodes = useMemo(
     () =>
       [...courtNodes, ...territoryNodes, ...entityNodes].filter((node) => {
         if (filterLevel !== 'all' && node.level !== filterLevel) return false;
-        if (filterKind !== 'all' && node.kind !== filterKind) return false;
+        if (filterKind !== 'all') {
+          if (filterKind.startsWith('entity_')) {
+            const dept = filterKind.replace('entity_', '');
+            if (node.kind !== 'entity' || node.department !== dept) return false;
+          } else if (node.kind !== filterKind) {
+            return false;
+          }
+        }
         if (searchQuery.trim()) {
           const q = searchQuery.trim().toLowerCase();
           return (
@@ -475,28 +610,32 @@ export function WorldGovernanceMap({
     <div className="space-y-4">
       {/* Map Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-1 rounded-lg bg-stone-100 dark:bg-[#131720] border border-stone-200 dark:border-stone-800">
-            {(['all', 'court', 'territory', 'entity'] as const).map((kind) => (
-              <button
-                key={kind}
-                type="button"
-                onClick={() => setFilterKind(kind)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  filterKind === kind
-                    ? 'bg-[#D4AF37] text-stone-950 font-semibold'
-                    : 'text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white'
-                }`}
-              >
-                {kind === 'all'
-                  ? 'All Pins'
-                  : kind === 'court'
-                  ? 'Courts'
-                  : kind === 'territory'
-                  ? 'Territories'
-                  : 'Entities'}
-              </button>
-            ))}
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className="inline-flex items-center p-1 rounded-lg bg-stone-100 dark:bg-[#131720] border border-stone-200 dark:border-stone-800 max-w-full overflow-x-auto no-scrollbar">
+            {(['all', 'court', 'territory', 'entity'] as const).map((kind) => {
+              const isSelected =
+                filterKind === kind || (kind === 'entity' && filterKind.startsWith('entity_'));
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => setFilterKind(kind)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-[#D4AF37] text-stone-950 font-semibold'
+                      : 'text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white'
+                  }`}
+                >
+                  {kind === 'all'
+                    ? 'All Pins'
+                    : kind === 'court'
+                    ? 'Courts'
+                    : kind === 'territory'
+                    ? 'Territories'
+                    : 'Entities'}
+                </button>
+              );
+            })}
           </div>
 
           <select
@@ -513,7 +652,7 @@ export function WorldGovernanceMap({
             <option value="family">Family Level</option>
           </select>
 
-          <div className="relative flex-1 sm:w-56">
+          <div className="relative flex-1 min-w-[180px] sm:w-56">
             <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -525,8 +664,8 @@ export function WorldGovernanceMap({
           </div>
         </div>
 
-        <div className="flex items-center justify-between sm:justify-end gap-3">
-          <div className="flex items-center gap-3 text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums">
             <span>{courtNodes.length} Courts</span>
             <span aria-hidden="true">·</span>
             <span>{territoryNodes.length} Territories</span>
@@ -544,102 +683,181 @@ export function WorldGovernanceMap({
         </div>
       </div>
 
-      {/* Main Google Map Viewport */}
-      <div className="relative w-full h-[460px] lg:h-[540px] rounded-xl overflow-hidden border border-stone-200 dark:border-stone-800 bg-stone-200 dark:bg-[#131720]">
-        <GoogleMap
-          mapId="DEMO_MAP_ID"
-          defaultCenter={{ lat: 30.0, lng: 20.0 }}
-          defaultZoom={2.5}
-          gestureHandling="greedy"
-          internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-          onClick={() => setPinnedId(null)}
-          style={{ width: '100%', height: '100%' }}
-        >
-          {visibleTerritoryRectangles.map((j) => {
-            if (!j.bounds) return null;
-            const nodeId = j.courtPinned ? `court_${j.id}` : `terr_${j.id}`;
-            const isHighlighted =
-              hoveredTerritoryId === j.id || hoveredId === nodeId || pinnedId === nodeId;
-            return (
-              <Rectangle
-                key={`rect_${j.id}`}
-                bounds={j.bounds}
-                strokeColor={j.courtPinned ? '#D4AF37' : '#94A3B8'}
-                strokeOpacity={isHighlighted ? 0.95 : 0.65}
-                strokeWeight={isHighlighted ? 2.5 : 1.25}
-                fillColor={j.courtPinned ? '#D4AF37' : '#64748B'}
-                fillOpacity={isHighlighted ? 0.16 : 0.06}
-                onMouseOver={() => setHoveredTerritoryId(j.id)}
-                onMouseOut={() => setHoveredTerritoryId((prev) => (prev === j.id ? null : prev))}
-                onClick={() => setPinnedId(nodeId)}
-              />
-            );
-          })}
+      {/* Main Google Map Viewport + Attached Bottom Color Legend */}
+      <div className="rounded-xl overflow-hidden border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720]">
+        <div className="relative w-full h-[340px] sm:h-[440px] lg:h-[520px] bg-stone-200 dark:bg-[#131720]">
+          <GoogleMap
+            mapId="DEMO_MAP_ID"
+            defaultCenter={{ lat: 30.0, lng: 20.0 }}
+            defaultZoom={2.5}
+            gestureHandling="greedy"
+            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+            onClick={() => setPinnedId(null)}
+            style={{ width: '100%', height: '100%' }}
+          >
+            {visibleTerritoryRectangles.map((j) => {
+              if (!j.bounds) return null;
+              const nodeId = j.courtPinned ? `court_${j.id}` : `terr_${j.id}`;
+              const isHighlighted =
+                hoveredTerritoryId === j.id || hoveredId === nodeId || pinnedId === nodeId;
+              return (
+                <Rectangle
+                  key={`rect_${j.id}`}
+                  bounds={j.bounds}
+                  strokeColor={j.courtPinned ? '#D4AF37' : '#94A3B8'}
+                  strokeOpacity={isHighlighted ? 0.95 : 0.65}
+                  strokeWeight={isHighlighted ? 2.5 : 1.25}
+                  fillColor={j.courtPinned ? '#D4AF37' : '#64748B'}
+                  fillOpacity={isHighlighted ? 0.16 : 0.06}
+                  onMouseOver={() => setHoveredTerritoryId(j.id)}
+                  onMouseOut={() => setHoveredTerritoryId((prev) => (prev === j.id ? null : prev))}
+                  onClick={() => setPinnedId(nodeId)}
+                />
+              );
+            })}
 
-          {allNodes.map((node) => {
-            const isPinned = pinnedId === node.id;
-            const isOpen = isPinned || hoveredId === node.id;
-            const isCurrentUserLeader = Boolean(currentUserUid && node.leaderUid === currentUserUid);
-            return (
-              <GovernanceMarkerPin
-                key={node.id}
-                node={node}
-                isOpen={isOpen}
-                isPinned={isPinned}
-                isCurrentUserLeader={isCurrentUserLeader}
-                onHoverEnter={() => handleHoverEnter(node.id)}
-                onHoverLeave={handleHoverLeave}
-                onPinClick={() => setPinnedId(node.id)}
-                onClose={handleClose}
-                onEnter={() => navigateNode(node)}
-              />
-            );
-          })}
-        </GoogleMap>
+            {allNodes.map((node) => {
+              const isPinned = pinnedId === node.id;
+              const isOpen = isPinned || hoveredId === node.id;
+              const isCurrentUserLeader = Boolean(currentUserUid && node.leaderUid === currentUserUid);
+              return (
+                <GovernanceMarkerPin
+                  key={node.id}
+                  node={node}
+                  isOpen={isOpen}
+                  isPinned={isPinned}
+                  isCurrentUserLeader={isCurrentUserLeader}
+                  onHoverEnter={() => handleHoverEnter(node.id)}
+                  onHoverLeave={handleHoverLeave}
+                  onPinClick={() => setPinnedId(node.id)}
+                  onClose={handleClose}
+                  onEnter={() => navigateNode(node)}
+                />
+              );
+            })}
+          </GoogleMap>
+        </div>
+
+        {/* Bottom Map Pin Color Legend */}
+        <div
+          aria-label="Map Pin Color Legend"
+          className="border-t border-stone-200 dark:border-stone-800 bg-stone-50/95 dark:bg-[#0F131C] px-3.5 py-3 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+              Map Pin Color Legend
+            </span>
+            {filterKind !== 'all' ? (
+              <button
+                type="button"
+                onClick={() => setFilterKind('all')}
+                className="text-[11px] font-semibold text-[#9A740B] dark:text-[#D4AF37] hover:underline cursor-pointer"
+              >
+                Show All Pin Kinds
+              </button>
+            ) : (
+              <span className="text-[11px] text-stone-500 dark:text-stone-400">
+                Tap any kind below to filter the map
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {MAP_PIN_LEGEND.map((item) => {
+              const active = filterKind === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setFilterKind((prev) => (prev === item.id ? 'all' : item.id))}
+                  title={item.description}
+                  className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer min-w-0 ${
+                    active
+                      ? 'border-[#D4AF37] bg-[#D4AF37]/12'
+                      : 'border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] hover:border-stone-300 dark:hover:border-stone-700'
+                  }`}
+                >
+                  <span
+                    className="w-4 h-4 rounded-full shrink-0 border-2 flex items-center justify-center"
+                    style={{
+                      backgroundColor: item.background,
+                      borderColor: item.borderColor,
+                    }}
+                    aria-hidden="true"
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{ backgroundColor: item.glyphColor }}
+                    />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-semibold text-stone-800 dark:text-stone-100 truncate">
+                      {item.label}
+                    </div>
+                    <div className="text-[10px] font-mono text-stone-500 dark:text-stone-400 tabular-nums">
+                      {countByLegendId[item.id] || 0} on map
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Quick Directory Below Map */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-        {allNodes.slice(0, 9).map((node) => (
-          <div
-            key={node.id}
-            className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 flex flex-col justify-between gap-3"
-          >
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400">
-                <span className="font-medium text-[#9A740B] dark:text-[#D4AF37]">
-                  {node.subtitle}
-                </span>
-                <span className="font-mono tabular-nums">
-                  {node.lat.toFixed(2)}, {node.lng.toFixed(2)}
-                </span>
+        {allNodes.slice(0, 9).map((node) => {
+          const pinStyle = getMapPinStyle(node.kind, node.department);
+          return (
+            <div
+              key={node.id}
+              className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 flex flex-col justify-between gap-3"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-xs text-stone-500 dark:text-stone-400">
+                  <span className={`inline-flex items-center gap-1.5 font-medium truncate ${pinStyle.textAccentClass}`}>
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0 border"
+                      style={{
+                        backgroundColor: pinStyle.background,
+                        borderColor: pinStyle.borderColor,
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{node.subtitle}</span>
+                  </span>
+                  <span className="font-mono tabular-nums shrink-0">
+                    {node.lat.toFixed(2)}, {node.lng.toFixed(2)}
+                  </span>
+                </div>
+                <h4 className="font-cinzel font-semibold text-sm text-stone-900 dark:text-stone-100">
+                  {node.title}
+                </h4>
+                <p className="text-xs text-stone-600 dark:text-stone-400 line-clamp-2">
+                  {node.description}
+                </p>
               </div>
-              <h4 className="font-cinzel font-semibold text-sm text-stone-900 dark:text-stone-100">
-                {node.title}
-              </h4>
-              <p className="text-xs text-stone-600 dark:text-stone-400 line-clamp-2">
-                {node.description}
-              </p>
+              <div className="flex items-center justify-between pt-2 border-t border-stone-100 dark:border-stone-800/80">
+                <button
+                  type="button"
+                  onClick={() => setPinnedId(node.id)}
+                  className="text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 transition-colors cursor-pointer"
+                >
+                  Focus Pin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateNode(node)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                >
+                  <span>Enter</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
-            <div className="flex items-center justify-between pt-2 border-t border-stone-100 dark:border-stone-800/80">
-              <button
-                type="button"
-                onClick={() => setPinnedId(node.id)}
-                className="text-xs text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 transition-colors cursor-pointer"
-              >
-                Focus Pin
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateNode(node)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37] hover:underline cursor-pointer"
-              >
-                <span>Enter</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -647,19 +865,26 @@ export function WorldGovernanceMap({
 
 interface EntityLocationPickerMapProps {
   coords: { lat: number; lng: number };
+  department?: DepartmentName;
   onChange: (coords: { lat: number; lng: number }) => void;
 }
 
-export function EntityLocationPickerMap({ coords, onChange }: EntityLocationPickerMapProps) {
+export function EntityLocationPickerMap({
+  coords,
+  department = 'Govern',
+  onChange,
+}: EntityLocationPickerMapProps) {
+  const pinStyle = getMapPinStyle('entity', department);
+
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500 dark:text-stone-400">
         <span>Click anywhere on the map to pin the Entity&apos;s exact location</span>
-        <span className="font-mono tabular-nums text-[#9A740B] dark:text-[#D4AF37]">
+        <span className={`font-mono tabular-nums ${pinStyle.textAccentClass}`}>
           {coords.lat.toFixed(4)}, {coords.lng.toFixed(4)}
         </span>
       </div>
-      <div className="w-full h-64 rounded-xl overflow-hidden border border-stone-200 dark:border-stone-800">
+      <div className="w-full h-56 sm:h-64 rounded-xl overflow-hidden border border-stone-200 dark:border-stone-800">
         <GoogleMap
           mapId="DEMO_MAP_ID"
           defaultCenter={coords}
@@ -674,8 +899,13 @@ export function EntityLocationPickerMap({ coords, onChange }: EntityLocationPick
           }}
           style={{ width: '100%', height: '100%' }}
         >
-          <AdvancedMarker position={coords} title="Selected Entity Pin">
-            <Pin background="#D4AF37" borderColor="#8A6708" glyphColor="#111827" scale={1.15} />
+          <AdvancedMarker position={coords} title={`Selected ${department} Entity Pin`}>
+            <Pin
+              background={pinStyle.background}
+              borderColor={pinStyle.borderColor}
+              glyphColor={pinStyle.glyphColor}
+              scale={1.15}
+            />
           </AdvancedMarker>
         </GoogleMap>
       </div>

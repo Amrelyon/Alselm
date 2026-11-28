@@ -33,7 +33,7 @@ import {
   VoteRecord,
 } from '../types/governance';
 import { ProposalCard } from './ProposalCard';
-import { StepGuideBuilder, StepGuideViewer } from './StepGuide';
+import { LinkifiedText, StepGuideBuilder, StepGuideViewer } from './StepGuide';
 
 interface EntityWorkspaceProps {
   entity: CivicEntity;
@@ -218,8 +218,8 @@ export function EntityWorkspace({
             <h2 className="font-cinzel text-2xl font-bold text-stone-900 dark:text-stone-100">
               {entity.name}
             </h2>
-            <p className="text-sm text-stone-600 dark:text-stone-300 max-w-2xl">
-              {entity.description}
+            <p className="text-sm text-stone-600 dark:text-stone-300 max-w-2xl break-words">
+              <LinkifiedText text={entity.description} />
             </p>
           </div>
 
@@ -384,7 +384,9 @@ export function EntityWorkspace({
                       {count} {count === 1 ? 'vote' : 'votes'}
                     </span>
                   </div>
-                  <p className="text-xs text-stone-600 dark:text-stone-300">{cand.manifesto}</p>
+                  <p className="text-xs text-stone-600 dark:text-stone-300 break-words">
+                    <LinkifiedText text={cand.manifesto} />
+                  </p>
                   <StepGuideViewer steps={cand.steps} />
                   <button
                     type="button"
