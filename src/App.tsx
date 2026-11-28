@@ -487,7 +487,7 @@ export default function App() {
                   <div className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
                     {userProfile.displayName}
                   </div>
-                  <div className="text-[10px] font-mono text-[#9A740B] dark:text-[#D4AF37] truncate">
+                  <div className="text-[10px] font-mono text-[#9A740B] dark:text-[#D4AF37] truncate notranslate" translate="no">
                     {userProfile.universalId || generateUniversalId(userProfile.uid)}
                   </div>
                   <div className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
@@ -614,13 +614,15 @@ export default function App() {
           {/* Desktop Top Utility Bar */}
           <header className="hidden md:flex items-center justify-between gap-6 px-8 py-3.5 border-b border-stone-200 dark:border-stone-800/90 bg-white/75 dark:bg-[#10131B]/75 backdrop-blur-sm sticky top-0 z-20">
             <div className="text-sm font-medium text-stone-600 dark:text-stone-300 whitespace-nowrap truncate">
-              {route.view === 'map' && 'Interactive World Map of Courts & Entities'}
-              {route.view === 'director' && 'Member Participation Director'}
-              {route.view === 'guide' && 'Platform Guide — How Alselm Works'}
-              {route.view === 'profile' && 'Citizen Profile & Four Lower Belongings'}
-              {route.view === 'notifications' && 'Tagged Dialogs & Court Notifications'}
-              {route.view === 'level' && `${LEVEL_SPECS[route.level].label} · ${route.scopeName}`}
-              {route.view === 'entity' && (activeEntity ? `${activeEntity.name} (${activeEntity.department})` : 'Entity Workspace')}
+              <span key={route.view}>
+                {route.view === 'map' && 'Interactive World Map of Courts & Entities'}
+                {route.view === 'director' && 'Member Participation Director'}
+                {route.view === 'guide' && 'Platform Guide — How Alselm Works'}
+                {route.view === 'profile' && 'Citizen Profile & Four Lower Belongings'}
+                {route.view === 'notifications' && 'Tagged Dialogs & Court Notifications'}
+                {route.view === 'level' && `${LEVEL_SPECS[route.level].label} · ${route.scopeName}`}
+                {route.view === 'entity' && (activeEntity ? `${activeEntity.name} (${activeEntity.department})` : 'Entity Workspace')}
+              </span>
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0">
@@ -932,7 +934,10 @@ export default function App() {
             />
             <div className="md:hidden fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-50 max-h-[65dvh] overflow-y-auto border-t border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 shadow-2xl space-y-3">
               <div className="flex items-center justify-between">
-                <span className="font-cinzel text-sm font-semibold text-stone-900 dark:text-stone-100">
+                <span
+                  key={mobileMenuOpen}
+                  className="font-cinzel text-sm font-semibold text-stone-900 dark:text-stone-100"
+                >
                   {mobileMenuOpen === 'levels' ? 'Select Governance Level' : 'Google Page Translator'}
                 </span>
                 <button

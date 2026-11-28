@@ -34,7 +34,7 @@
 .goog-te-banner-frame.skiptranslate,
 iframe.goog-te-banner-frame,
 iframe.VIpgJd-ZVi9od-ORHb-OEVmcd,
-body > .skiptranslate,
+body > .skiptranslate:not(#alselm-google-translate-host),
 .VIpgJd-ZVi9od-aZ2wEe-wOHMyf,
 .VIpgJd-ZVi9od-aZ2wEe-wOHMyf-ti6hGc,
 #goog-gt-tt,
