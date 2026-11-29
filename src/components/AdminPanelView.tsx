@@ -9,7 +9,9 @@ import {
   Flag,
   Gavel,
   Globe,
+  History,
   Lock,
+  Pencil,
   Search,
   Shield,
   ShieldAlert,
@@ -24,6 +26,7 @@ import {
 import {
   castChangeableVote,
   delegateAdminTasks,
+  editCandidateWithHistory,
   isUserModerationActive,
   registerCandidate,
   reviewAdminDelegateByGlobalCourt,
@@ -47,12 +50,15 @@ import {
   Jurisdiction,
   LEVEL_ORDER,
   LEVEL_SPECS,
+  ParticipationHistoryEntry,
   PlatformPaymentConfig,
   UserModerationRecord,
   UserProfile,
   UserReport,
   VoteRecord,
 } from '../types/governance';
+import { ParticipationHistoryModal } from './ParticipationHistoryModal';
+import { LinkifiedText } from './StepGuide';
 import { UserBadge } from './UserProfileContext';
 
 interface AdminPanelViewProps {
@@ -79,6 +85,8 @@ interface AdminPanelViewProps {
     voteId: string;
   } | null;
   hasSyncedGlobalCourtSeat: boolean;
+  participationHistory?: ParticipationHistoryEntry[];
+  isUserRestricted?: boolean;
   onSignIn: () => void;
 }
 
@@ -116,6 +124,8 @@ export function AdminPanelView({
   isGlobalCourtMember,
   myGlobalCourtProof,
   hasSyncedGlobalCourtSeat,
+  participationHistory = [],
+  isUserRestricted = false,
   onSignIn,
 }: AdminPanelViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('reports');
@@ -146,6 +156,13 @@ export function AdminPanelView({
   const [delegateTargetUid, setDelegateTargetUid] = useState('');
   const [delegateTasks, setDelegateTasks] = useState<AdminDelegateTask[]>(['moderate_users']);
   const [courtNote, setCourtNote] = useState('');
+
+  // Admin Lead Candidate Edit & History state
+  const [editingAdminCandId, setEditingAdminCandId] = useState<string | null>(null);
+  const [editAdminManifesto, setEditAdminManifesto] = useState('');
+  const [editAdminReason, setEditAdminReason] = useState('');
+  const [adminEditBusy, setAdminEditBusy] = useState(false);
+  const [adminCandHistoryTarget, setAdminCandHistoryTarget] = useState<Candidate | null>(null);
 
   useEffect(() => {
     setSdkPoints(String(aliradaConfig.pointsAmount));
@@ -1306,6 +1323,12 @@ export function AdminPanelView({
                 const count = adminVotes.filter((v) => v.choice === cand.uid).length;
                 const isSelected = myAdminVote?.choice === cand.uid;
                 const approval = adminLeadApprovals.find((a) => a.uid === cand.uid);
+                const candHistory = participationHistory.filter(
+                  (h) => h.targetType === 'candidate' && h.targetId === cand.id
+                );
+                const candEditCount = Math.max(cand.editCount || 0, candHistory.length);
+                const isCandOwner = currentUser?.uid === cand.uid;
+                const isEditingThis = editingAdminCandId === cand.id;
                 return (
                   <div
                     key={cand.id}
@@ -1325,16 +1348,108 @@ export function AdminPanelView({
                         }
                         size="md"
                       />
-                      <span className="font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
-                        {count} {count === 1 ? 'vote' : 'votes'}
-                      </span>
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span className="font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                          {count} {count === 1 ? 'vote' : 'votes'}
+                        </span>
+                        <div className="flex items-center gap-2.5">
+                          {candEditCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setAdminCandHistoryTarget(cand)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500 dark:text-stone-400 hover:text-[#9A740B] dark:hover:text-[#D4AF37] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              <History className="w-3 h-3" />
+                              History ({candEditCount})
+                            </button>
+                          )}
+                          {isCandOwner && !isUserRestricted && !isEditingThis && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAdminCandId(cand.id);
+                                setEditAdminManifesto(cand.manifesto);
+                                setEditAdminReason('');
+                              }}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9A740B] dark:text-[#D4AF37] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                    <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300">
-                      {cand.manifesto}
-                    </p>
+
+                    {isEditingThis && currentUser ? (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (adminEditBusy) return;
+                          setAdminEditBusy(true);
+                          try {
+                            await editCandidateWithHistory({
+                              candidate: cand,
+                              editor: currentUser,
+                              manifesto: editAdminManifesto,
+                              steps: cand.steps || [],
+                              editReason: editAdminReason,
+                            });
+                            setEditingAdminCandId(null);
+                            showNotice('success', 'Admin candidacy pledge updated and previous version archived.');
+                          } catch (err) {
+                            showNotice(
+                              'error',
+                              err instanceof Error ? err.message : 'Unable to save candidacy edit.'
+                            );
+                          } finally {
+                            setAdminEditBusy(false);
+                          }
+                        }}
+                        className="rounded-xl border border-[#D4AF37]/40 bg-stone-50 dark:bg-[#0B0D12] p-3 space-y-2.5"
+                      >
+                        <textarea
+                          rows={2}
+                          required
+                          value={editAdminManifesto}
+                          onChange={(e) => setEditAdminManifesto(e.target.value)}
+                          placeholder="Updated moderation & transparency pledge..."
+                          className="w-full px-3 py-1.5 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                        />
+                        <input
+                          type="text"
+                          value={editAdminReason}
+                          onChange={(e) => setEditAdminReason(e.target.value)}
+                          placeholder="Optional edit note..."
+                          className="w-full px-3 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={adminEditBusy}
+                            className="px-3 py-1.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                          >
+                            {adminEditBusy ? 'Saving...' : 'Save & Archive Previous'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={adminEditBusy}
+                            onClick={() => setEditingAdminCandId(null)}
+                            className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 whitespace-pre-line break-words">
+                        <LinkifiedText text={cand.manifesto} />
+                      </p>
+                    )}
+
                     <button
                       type="button"
-                      disabled={!currentUser || busy}
+                      disabled={!currentUser || busy || isUserRestricted}
                       onClick={() =>
                         currentUser &&
                         castChangeableVote({
@@ -1703,6 +1818,24 @@ export function AdminPanelView({
           </div>
         </div>
       )}
+      <ParticipationHistoryModal
+        open={Boolean(adminCandHistoryTarget)}
+        onClose={() => setAdminCandHistoryTarget(null)}
+        title={
+          adminCandHistoryTarget
+            ? `${adminCandHistoryTarget.displayName} — Admin Lead Platform`
+            : ''
+        }
+        subtitle="Admin Panel Leader Election"
+        entries={
+          adminCandHistoryTarget
+            ? participationHistory.filter(
+                (h) => h.targetType === 'candidate' && h.targetId === adminCandHistoryTarget.id
+              )
+            : []
+        }
+        currentSummary={adminCandHistoryTarget?.manifesto}
+      />
     </div>
   );
 }

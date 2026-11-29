@@ -38,6 +38,23 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function nextEditCount(data) {
+      return ('editCount' in data ? data.editCount : 0) + 1;
+    }
+
+    function isValidHistoryLink(targetData, nextData, targetId) {
+      return 'lastHistoryId' in nextData
+        && isValidId(nextData.lastHistoryId)
+        && 'editCount' in nextData
+        && nextData.editCount == nextEditCount(targetData)
+        && 'lastEditedAt' in nextData
+        && nextData.lastEditedAt == request.time
+        && existsAfter(/databases/$(database)/documents/participationHistory/$(nextData.lastHistoryId))
+        && getAfter(/databases/$(database)/documents/participationHistory/$(nextData.lastHistoryId)).data.targetId == targetId
+        && getAfter(/databases/$(database)/documents/participationHistory/$(nextData.lastHistoryId)).data.editorUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/participationHistory/$(nextData.lastHistoryId)).data.version == nextData.editCount;
+    }
+
     function isValidLevel(lvl) {
       return lvl in ['global', 'national', 'city', 'district', 'family'];
     }
@@ -200,7 +217,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'name', 'description', 'level', 'scopeId', 'scopeName',
-          'department', 'lat', 'lng', 'leaderUid', 'createdBy', 'createdAt', 'updatedAt'
+          'department', 'lat', 'lng', 'leaderUid', 'createdBy',
+          'editCount', 'lastEditedAt', 'lastHistoryId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
@@ -213,6 +231,9 @@ service cloud.firestore {
         && data.lng is number && data.lng >= -180 && data.lng <= 180
         && (!('leaderUid' in data) || (data.leaderUid is string && data.leaderUid.size() <= 128))
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && (!('editCount' in data) || (data.editCount is number && data.editCount >= 0 && data.editCount <= 10000))
+        && (!('lastEditedAt' in data) || data.lastEditedAt is timestamp)
+        && (!('lastHistoryId' in data) || isValidId(data.lastHistoryId))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -243,7 +264,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'targetType', 'level', 'scopeId', 'entityId', 'uid',
           'displayName', 'photoURL', 'manifesto', 'steps', 'paymentId',
-          'paymentProvider', 'paidYear', 'amountUsd', 'createdAt'
+          'paymentProvider', 'paidYear', 'amountUsd',
+          'editCount', 'lastEditedAt', 'lastHistoryId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.targetType in ['level_leader', 'entity_leader', 'admin_lead']
@@ -260,7 +282,11 @@ service cloud.firestore {
         && (!('paymentProvider' in data) || data.paymentProvider == 'alirada')
         && data.paidYear is number && data.paidYear >= 2024 && data.paidYear <= 2100
         && data.amountUsd is number && data.amountUsd >= 0 && data.amountUsd <= 100000
-        && data.createdAt is timestamp;
+        && (!('editCount' in data) || (data.editCount is number && data.editCount >= 0 && data.editCount <= 10000))
+        && (!('lastEditedAt' in data) || data.lastEditedAt is timestamp)
+        && (!('lastHistoryId' in data) || isValidId(data.lastHistoryId))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidVote(data) {
@@ -295,7 +321,7 @@ service cloud.firestore {
           'id', 'kind', 'level', 'scopeId', 'scopeName', 'department', 'entityId',
           'title', 'summary', 'steps', 'ballotOptions', 'taggedUserIds',
           'taggedUsersSummary', 'status', 'authorUid', 'authorName',
-          'authorPhoto', 'createdAt', 'updatedAt'
+          'authorPhoto', 'editCount', 'lastEditedAt', 'lastHistoryId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.kind in [
@@ -321,6 +347,9 @@ service cloud.firestore {
         && isValidId(data.authorUid)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
         && (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 1000))
+        && (!('editCount' in data) || (data.editCount is number && data.editCount >= 0 && data.editCount <= 10000))
+        && (!('lastEditedAt' in data) || data.lastEditedAt is timestamp)
+        && (!('lastHistoryId' in data) || isValidId(data.lastHistoryId))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -329,16 +358,52 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'proposalId', 'authorUid', 'authorName', 'text', 'isPosterReply', 'createdAt'])
         && data.keys().hasOnly([
           'id', 'proposalId', 'authorUid', 'authorName', 'authorPhoto',
-          'text', 'parentCommentId', 'isPosterReply', 'createdAt'
+          'text', 'parentCommentId', 'isPosterReply',
+          'editCount', 'lastEditedAt', 'lastHistoryId', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.proposalId)
-        && data.authorUid is string && data.authorUid == request.auth.uid && isValidId(data.authorUid)
+        && isValidId(data.authorUid)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
         && (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 1000))
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
         && (!('parentCommentId' in data) || (data.parentCommentId is string && data.parentCommentId.size() <= 128))
         && data.isPosterReply is bool
+        && (!('editCount' in data) || (data.editCount is number && data.editCount >= 0 && data.editCount <= 10000))
+        && (!('lastEditedAt' in data) || data.lastEditedAt is timestamp)
+        && (!('lastHistoryId' in data) || isValidId(data.lastHistoryId))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidParticipationHistory(data) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'targetId', 'level', 'scopeId',
+          'version', 'editorUid', 'editorName', 'previousSummary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'targetId', 'parentProposalId', 'targetKind',
+          'level', 'scopeId', 'version', 'editorUid', 'editorName', 'editorPhoto',
+          'editReason', 'previousTitle', 'previousSummary', 'previousSteps',
+          'previousBallotOptions', 'previousVersionAtMs', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.targetType in ['proposal', 'comment', 'candidate', 'entity']
+        && isValidId(data.targetId)
+        && (!('parentProposalId' in data) || isValidId(data.parentProposalId))
+        && (!('targetKind' in data) || (data.targetKind is string && data.targetKind.size() <= 64))
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.version is number && data.version >= 1 && data.version <= 10000
+        && data.editorUid is string && data.editorUid == request.auth.uid && isValidId(data.editorUid)
+        && data.editorName is string && data.editorName.size() >= 1 && data.editorName.size() <= 120
+        && (!('editorPhoto' in data) || (data.editorPhoto is string && data.editorPhoto.size() <= 1000))
+        && (!('editReason' in data) || (data.editReason is string && data.editReason.size() <= 400))
+        && (!('previousTitle' in data) || (data.previousTitle is string && data.previousTitle.size() <= 200))
+        && data.previousSummary is string && data.previousSummary.size() <= 3000
+        && (!('previousSteps' in data) || (data.previousSteps is list && data.previousSteps.size() <= 15 && (data.previousSteps.size() == 0 || data.previousSteps[0] is map)))
+        && (!('previousBallotOptions' in data) || (data.previousBallotOptions is list && data.previousBallotOptions.size() <= 8 && (data.previousBallotOptions.size() == 0 || data.previousBallotOptions[0] is map)))
+        && (!('previousVersionAtMs' in data) || (data.previousVersionAtMs is number && data.previousVersionAtMs >= 0))
         && data.createdAt is timestamp;
     }
 
@@ -854,7 +919,7 @@ service cloud.firestore {
         );
     }
 
-    // Entities (Map-pinned at all 5 levels)
+    // Entities (Map-pinned at all 5 levels, editable with atomic history log)
     match /entities/{entityId} {
       allow get: if isValidId(entityId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
@@ -869,15 +934,22 @@ service cloud.firestore {
         && isGroupNotBlocked(entityId)
         && isValidEntity(incoming())
         && incoming().id == existing().id
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
+          ((existing().createdBy == request.auth.uid
+              || existing().leaderUid == request.auth.uid
+              || exists(/databases/$(database)/documents/entityMembers/$(existing().id + '_' + request.auth.uid)))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['leaderUid', 'updatedAt'])) ||
           ((existing().createdBy == request.auth.uid || existing().leaderUid == request.auth.uid)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'lat', 'lng', 'leaderUid', 'updatedAt'])) ||
-          (exists(/databases/$(database)/documents/entityMembers/$(existing().id + '_' + request.auth.uid))
-            && incoming().diff(existing()).affectedKeys().hasOnly(['leaderUid', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'lat', 'lng', 'editCount', 'lastEditedAt', 'lastHistoryId', 'updatedAt'
+            ])
+            && isValidHistoryLink(existing(), incoming(), entityId))
         );
     }
 
@@ -914,7 +986,7 @@ service cloud.firestore {
         );
     }
 
-    // Candidates (Level Leader, Entity Leader & Admin Panel Lead)
+    // Candidates (Level Leader, Entity Leader & Admin Panel Lead, editable with atomic history log)
     match /candidates/{candidateId} {
       allow get: if isValidId(candidateId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
@@ -929,12 +1001,23 @@ service cloud.firestore {
             && incoming().paymentId is string
             && exists(/databases/$(database)/documents/payments/$(incoming().paymentId))));
       allow update: if isValidId(candidateId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(existing().scopeId)
         && (existing().uid == request.auth.uid || isAdmin())
         && isValidCandidate(incoming())
         && incoming().id == existing().id
+        && incoming().targetType == existing().targetType
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
         && incoming().uid == existing().uid
+        && incoming().paidYear == existing().paidYear
+        && incoming().amountUsd == existing().amountUsd
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['manifesto', 'steps', 'displayName', 'photoURL']);
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'manifesto', 'steps', 'displayName', 'photoURL',
+          'editCount', 'lastEditedAt', 'lastHistoryId', 'updatedAt'
+        ])
+        && isValidHistoryLink(existing(), incoming(), candidateId);
     }
 
     // Votes (1 changeable vote per user per target)
@@ -961,7 +1044,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['choice', 'unitKey', 'voterName', 'updatedAt']);
     }
 
-    // Proposals (Laws, Court Cases, Commands, Reports, Force, Dept & Entity Discussions)
+    // Proposals (Laws, Court Cases, Commands, Reports, Force, Dept & Entity Discussions — editable with atomic history log)
     match /proposals/{proposalId} {
       allow get: if isValidId(proposalId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
@@ -984,15 +1067,20 @@ service cloud.firestore {
         && incoming().authorUid == existing().authorUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && existing().status != 'settled'
         && (
           isAdmin() ||
           (existing().authorUid == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'steps', 'ballotOptions', 'status', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'summary', 'steps', 'ballotOptions',
+              'editCount', 'lastEditedAt', 'lastHistoryId', 'updatedAt'
+            ])
+            && isValidHistoryLink(existing(), incoming(), proposalId)) ||
+          (existing().status != 'settled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
         );
 
-      // Collapsible Comments & Poster Replies
+      // Collapsible Comments & Poster Replies (editable by author with atomic history log)
       match /comments/{commentId} {
         allow get: if isValidId(proposalId) && isValidId(commentId);
         allow list: if isValidId(proposalId) && resource.data.proposalId == proposalId;
@@ -1000,11 +1088,80 @@ service cloud.firestore {
           && isValidComment(incoming())
           && incoming().id == commentId
           && incoming().proposalId == proposalId
+          && incoming().authorUid == request.auth.uid
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/proposals/$(proposalId))
           && (!incoming().isPosterReply ||
             get(/databases/$(database)/documents/proposals/$(proposalId)).data.authorUid == request.auth.uid);
+        allow update: if isValidId(proposalId) && isValidId(commentId) && isVerified() && isNotBlockedOrFrozen()
+          && isValidComment(incoming())
+          && incoming().id == existing().id
+          && incoming().proposalId == existing().proposalId
+          && incoming().authorUid == existing().authorUid
+          && incoming().isPosterReply == existing().isPosterReply
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (existing().authorUid == request.auth.uid || isAdmin())
+          && exists(/databases/$(database)/documents/proposals/$(proposalId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'text', 'editCount', 'lastEditedAt', 'lastHistoryId', 'updatedAt'
+          ])
+          && isValidHistoryLink(existing(), incoming(), commentId);
       }
+    }
+
+    // Immutable Participation Edit History (Append-Only Audit Log)
+    match /participationHistory/{historyId} {
+      allow get: if isValidId(historyId);
+      allow list: if resource.data.targetType in ['proposal', 'comment', 'candidate', 'entity'];
+      allow create: if isValidId(historyId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidParticipationHistory(incoming())
+        && incoming().id == historyId
+        && incoming().editorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          (incoming().targetType == 'proposal'
+            && exists(/databases/$(database)/documents/proposals/$(incoming().targetId))
+            && get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.authorUid == request.auth.uid
+            && incoming().version == nextEditCount(get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data)
+            && 'previousTitle' in incoming()
+            && incoming().previousTitle == get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.title
+            && incoming().previousSummary == get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.summary
+            && 'previousSteps' in incoming()
+            && incoming().previousSteps == get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.steps
+            && 'previousBallotOptions' in incoming()
+            && incoming().previousBallotOptions == get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.ballotOptions
+            && existsAfter(/databases/$(database)/documents/proposals/$(incoming().targetId))
+            && getAfter(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.lastHistoryId == historyId) ||
+          (incoming().targetType == 'comment'
+            && 'parentProposalId' in incoming()
+            && exists(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId))
+            && get(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId)).data.authorUid == request.auth.uid
+            && incoming().version == nextEditCount(get(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId)).data)
+            && incoming().previousSummary == get(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId)).data.text
+            && existsAfter(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId))
+            && getAfter(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId)).data.lastHistoryId == historyId) ||
+          (incoming().targetType == 'candidate'
+            && exists(/databases/$(database)/documents/candidates/$(incoming().targetId))
+            && get(/databases/$(database)/documents/candidates/$(incoming().targetId)).data.uid == request.auth.uid
+            && incoming().version == nextEditCount(get(/databases/$(database)/documents/candidates/$(incoming().targetId)).data)
+            && incoming().previousSummary == get(/databases/$(database)/documents/candidates/$(incoming().targetId)).data.manifesto
+            && 'previousSteps' in incoming()
+            && incoming().previousSteps == get(/databases/$(database)/documents/candidates/$(incoming().targetId)).data.steps
+            && existsAfter(/databases/$(database)/documents/candidates/$(incoming().targetId))
+            && getAfter(/databases/$(database)/documents/candidates/$(incoming().targetId)).data.lastHistoryId == historyId) ||
+          (incoming().targetType == 'entity'
+            && exists(/databases/$(database)/documents/entities/$(incoming().targetId))
+            && (get(/databases/$(database)/documents/entities/$(incoming().targetId)).data.createdBy == request.auth.uid
+              || get(/databases/$(database)/documents/entities/$(incoming().targetId)).data.leaderUid == request.auth.uid)
+            && incoming().version == nextEditCount(get(/databases/$(database)/documents/entities/$(incoming().targetId)).data)
+            && 'previousTitle' in incoming()
+            && incoming().previousTitle == get(/databases/$(database)/documents/entities/$(incoming().targetId)).data.name
+            && incoming().previousSummary == get(/databases/$(database)/documents/entities/$(incoming().targetId)).data.description
+            && existsAfter(/databases/$(database)/documents/entities/$(incoming().targetId))
+            && getAfter(/databases/$(database)/documents/entities/$(incoming().targetId)).data.lastHistoryId == historyId)
+        );
+      allow update, delete: if false;
     }
 
     // Force Members & Funding

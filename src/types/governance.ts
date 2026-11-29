@@ -97,6 +97,9 @@ export interface CivicEntity {
   lng: number;
   leaderUid?: string;
   createdBy: string;
+  editCount?: number;
+  lastEditedAt?: unknown;
+  lastHistoryId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -129,7 +132,11 @@ export interface Candidate {
   paymentProvider?: 'alirada';
   paidYear: number;
   amountUsd: number;
+  editCount?: number;
+  lastEditedAt?: unknown;
+  lastHistoryId?: string;
   createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface VoteRecord {
@@ -164,6 +171,9 @@ export interface Proposal {
   authorUid: string;
   authorName: string;
   authorPhoto?: string;
+  editCount?: number;
+  lastEditedAt?: unknown;
+  lastHistoryId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -177,6 +187,31 @@ export interface ProposalComment {
   text: string;
   parentCommentId?: string;
   isPosterReply: boolean;
+  editCount?: number;
+  lastEditedAt?: unknown;
+  lastHistoryId?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ParticipationHistoryEntry {
+  id: string;
+  targetType: 'proposal' | 'comment' | 'candidate' | 'entity';
+  targetId: string;
+  parentProposalId?: string;
+  targetKind?: string;
+  level: GovernanceLevel;
+  scopeId: string;
+  version: number;
+  editorUid: string;
+  editorName: string;
+  editorPhoto?: string;
+  editReason?: string;
+  previousTitle?: string;
+  previousSummary: string;
+  previousSteps?: GuideStep[];
+  previousBallotOptions?: BallotOption[];
+  previousVersionAtMs?: number;
   createdAt?: unknown;
 }
 

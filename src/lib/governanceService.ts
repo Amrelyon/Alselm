@@ -31,6 +31,7 @@ import {
   Jurisdiction,
   ModerationReportReason,
   NotificationItem,
+  ParticipationHistoryEntry,
   PaymentRecord,
   PlatformPaymentConfig,
   Proposal,
@@ -48,6 +49,16 @@ import { generateUniversalId } from './universalId';
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+export function timestampToMs(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
+  if (typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
+    return (ts as { toMillis: () => number }).toMillis();
+  }
+  const parsed = Date.parse(String(ts));
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 export function sanitizeSteps(steps: GuideStep[]): GuideStep[] {
@@ -665,7 +676,29 @@ export async function registerCandidate(params: {
   if (params.paymentProvider) payload.paymentProvider = params.paymentProvider;
 
   try {
-    await setDoc(doc(db, 'candidates', id), payload);
+    const candRef = doc(db, 'candidates', id);
+    const existingSnap = await getDoc(candRef);
+    if (existingSnap.exists()) {
+      const existingCand = existingSnap.data() as Candidate;
+      await editCandidateWithHistory({
+        candidate: existingCand,
+        editor: params.user,
+        manifesto: params.manifesto,
+        steps: cleanSteps,
+        editReason: 'Updated candidacy platform',
+      });
+      return {
+        ...existingCand,
+        manifesto: params.manifesto.trim().slice(0, 1500),
+        steps: cleanSteps,
+        displayName: params.user.displayName.slice(0, 120),
+        ...(params.user.photoURL ? { photoURL: params.user.photoURL.slice(0, 1000) } : {}),
+        editCount: (existingCand.editCount || 0) + 1,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    await setDoc(candRef, payload);
     return {
       ...(payload as unknown as Candidate),
       createdAt: new Date().toISOString(),
@@ -890,6 +923,276 @@ export async function addProposalComment(params: {
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `proposals/${params.proposal.id}/comments/${commentId}`);
+  }
+}
+
+export async function editProposalWithHistory(params: {
+  proposal: Proposal;
+  editor: UserProfile;
+  title: string;
+  summary: string;
+  steps: GuideStep[];
+  ballotOptions: BallotOption[];
+  editReason?: string;
+}): Promise<void> {
+  const propRef = doc(db, 'proposals', params.proposal.id);
+  const cleanTitle = params.title.trim().slice(0, 200);
+  const cleanSummary = params.summary.trim().slice(0, 3000);
+  if (cleanTitle.length < 2 || cleanSummary.length < 2) {
+    throw new Error('Title and description must each be at least 2 characters.');
+  }
+
+  const cleanSteps = sanitizeSteps(params.steps);
+  const cleanOptions = params.ballotOptions
+    .filter((o) => o.label.trim())
+    .slice(0, 8)
+    .map((o, idx) => ({
+      id: o.id || `opt_${idx + 1}`,
+      label: o.label.trim().slice(0, 140),
+    }));
+
+  try {
+    const snap = await getDoc(propRef);
+    if (!snap.exists()) {
+      throw new Error('Participation record could not be found.');
+    }
+    const stored = snap.data() as Proposal;
+    const nextVersion = (stored.editCount || 0) + 1;
+    const historyId = makeId('hist');
+    const prevTimeMs = timestampToMs(stored.lastEditedAt || stored.updatedAt || stored.createdAt);
+
+    const historyPayload: Record<string, unknown> = {
+      id: historyId,
+      targetType: 'proposal',
+      targetId: stored.id,
+      targetKind: stored.kind,
+      level: stored.level,
+      scopeId: stored.scopeId.slice(0, 128),
+      version: nextVersion,
+      editorUid: params.editor.uid,
+      editorName: params.editor.displayName.slice(0, 120),
+      previousTitle: stored.title,
+      previousSummary: stored.summary,
+      previousSteps: stored.steps || [],
+      previousBallotOptions: stored.ballotOptions || [],
+      createdAt: serverTimestamp(),
+    };
+    if (params.editor.photoURL) historyPayload.editorPhoto = params.editor.photoURL.slice(0, 1000);
+    if (params.editReason?.trim()) historyPayload.editReason = params.editReason.trim().slice(0, 400);
+    if (prevTimeMs > 0) historyPayload.previousVersionAtMs = prevTimeMs;
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'participationHistory', historyId), historyPayload);
+    batch.update(propRef, {
+      title: cleanTitle,
+      summary: cleanSummary,
+      steps: cleanSteps,
+      ballotOptions: cleanOptions,
+      editCount: nextVersion,
+      lastEditedAt: serverTimestamp(),
+      lastHistoryId: historyId,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `proposals/${params.proposal.id}`);
+  }
+}
+
+export async function editCommentWithHistory(params: {
+  proposal: Proposal;
+  comment: ProposalComment;
+  editor: UserProfile;
+  text: string;
+  editReason?: string;
+}): Promise<{ updatedComment: ProposalComment; historyEntry: ParticipationHistoryEntry }> {
+  const commentRef = doc(db, 'proposals', params.proposal.id, 'comments', params.comment.id);
+  const cleanText = params.text.trim().slice(0, 2000);
+  if (!cleanText) {
+    throw new Error('Comment text cannot be empty.');
+  }
+
+  try {
+    const snap = await getDoc(commentRef);
+    if (!snap.exists()) {
+      throw new Error('Comment record could not be found.');
+    }
+    const stored = snap.data() as ProposalComment;
+    const nextVersion = (stored.editCount || 0) + 1;
+    const historyId = makeId('hist');
+    const prevTimeMs = timestampToMs(stored.lastEditedAt || stored.updatedAt || stored.createdAt);
+
+    const historyPayload: Record<string, unknown> = {
+      id: historyId,
+      targetType: 'comment',
+      targetId: stored.id,
+      parentProposalId: params.proposal.id,
+      targetKind: stored.isPosterReply ? 'poster_reply' : 'comment',
+      level: params.proposal.level,
+      scopeId: params.proposal.scopeId.slice(0, 128),
+      version: nextVersion,
+      editorUid: params.editor.uid,
+      editorName: params.editor.displayName.slice(0, 120),
+      previousSummary: stored.text,
+      createdAt: serverTimestamp(),
+    };
+    if (params.editor.photoURL) historyPayload.editorPhoto = params.editor.photoURL.slice(0, 1000);
+    if (params.editReason?.trim()) historyPayload.editReason = params.editReason.trim().slice(0, 400);
+    if (prevTimeMs > 0) historyPayload.previousVersionAtMs = prevTimeMs;
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'participationHistory', historyId), historyPayload);
+    batch.update(commentRef, {
+      text: cleanText,
+      editCount: nextVersion,
+      lastEditedAt: serverTimestamp(),
+      lastHistoryId: historyId,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    const nowIso = new Date().toISOString();
+    return {
+      updatedComment: {
+        ...stored,
+        text: cleanText,
+        editCount: nextVersion,
+        lastEditedAt: nowIso,
+        lastHistoryId: historyId,
+        updatedAt: nowIso,
+      },
+      historyEntry: {
+        ...(historyPayload as unknown as ParticipationHistoryEntry),
+        createdAt: nowIso,
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `proposals/${params.proposal.id}/comments/${params.comment.id}`
+    );
+  }
+}
+
+export async function editCandidateWithHistory(params: {
+  candidate: Candidate;
+  editor: UserProfile;
+  manifesto: string;
+  steps: GuideStep[];
+  editReason?: string;
+}): Promise<void> {
+  const candRef = doc(db, 'candidates', params.candidate.id);
+  const cleanManifesto = params.manifesto.trim().slice(0, 1500);
+  if (!cleanManifesto) {
+    throw new Error('Candidacy manifesto cannot be empty.');
+  }
+  const cleanSteps = sanitizeSteps(params.steps).slice(0, 10);
+
+  try {
+    const snap = await getDoc(candRef);
+    if (!snap.exists()) {
+      throw new Error('Candidacy record could not be found.');
+    }
+    const stored = snap.data() as Candidate;
+    const nextVersion = (stored.editCount || 0) + 1;
+    const historyId = makeId('hist');
+    const prevTimeMs = timestampToMs(stored.lastEditedAt || stored.updatedAt || stored.createdAt);
+
+    const historyPayload: Record<string, unknown> = {
+      id: historyId,
+      targetType: 'candidate',
+      targetId: stored.id,
+      targetKind: stored.targetType,
+      level: stored.level,
+      scopeId: stored.scopeId.slice(0, 128),
+      version: nextVersion,
+      editorUid: params.editor.uid,
+      editorName: params.editor.displayName.slice(0, 120),
+      previousSummary: stored.manifesto,
+      previousSteps: stored.steps || [],
+      createdAt: serverTimestamp(),
+    };
+    if (params.editor.photoURL) historyPayload.editorPhoto = params.editor.photoURL.slice(0, 1000);
+    if (params.editReason?.trim()) historyPayload.editReason = params.editReason.trim().slice(0, 400);
+    if (prevTimeMs > 0) historyPayload.previousVersionAtMs = prevTimeMs;
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'participationHistory', historyId), historyPayload);
+    const candUpdate: Record<string, unknown> = {
+      manifesto: cleanManifesto,
+      steps: cleanSteps,
+      displayName: params.editor.displayName.slice(0, 120),
+      editCount: nextVersion,
+      lastEditedAt: serverTimestamp(),
+      lastHistoryId: historyId,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.editor.photoURL) {
+      candUpdate.photoURL = params.editor.photoURL.slice(0, 1000);
+    }
+    batch.update(candRef, candUpdate);
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `candidates/${params.candidate.id}`);
+  }
+}
+
+export async function editEntityWithHistory(params: {
+  entity: CivicEntity;
+  editor: UserProfile;
+  name: string;
+  description: string;
+  editReason?: string;
+}): Promise<void> {
+  const entRef = doc(db, 'entities', params.entity.id);
+  const cleanName = params.name.trim().slice(0, 140);
+  const cleanDescription = params.description.trim().slice(0, 1000);
+  if (cleanName.length < 2) {
+    throw new Error('Entity name must be at least 2 characters.');
+  }
+
+  try {
+    const snap = await getDoc(entRef);
+    if (!snap.exists()) {
+      throw new Error('Entity record could not be found.');
+    }
+    const stored = snap.data() as CivicEntity;
+    const nextVersion = (stored.editCount || 0) + 1;
+    const historyId = makeId('hist');
+    const prevTimeMs = timestampToMs(stored.lastEditedAt || stored.updatedAt || stored.createdAt);
+
+    const historyPayload: Record<string, unknown> = {
+      id: historyId,
+      targetType: 'entity',
+      targetId: stored.id,
+      targetKind: stored.department,
+      level: stored.level,
+      scopeId: stored.scopeId.slice(0, 128),
+      version: nextVersion,
+      editorUid: params.editor.uid,
+      editorName: params.editor.displayName.slice(0, 120),
+      previousTitle: stored.name,
+      previousSummary: stored.description,
+      createdAt: serverTimestamp(),
+    };
+    if (params.editor.photoURL) historyPayload.editorPhoto = params.editor.photoURL.slice(0, 1000);
+    if (params.editReason?.trim()) historyPayload.editReason = params.editReason.trim().slice(0, 400);
+    if (prevTimeMs > 0) historyPayload.previousVersionAtMs = prevTimeMs;
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'participationHistory', historyId), historyPayload);
+    batch.update(entRef, {
+      name: cleanName,
+      description: cleanDescription,
+      editCount: nextVersion,
+      lastEditedAt: serverTimestamp(),
+      lastHistoryId: historyId,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `entities/${params.entity.id}`);
   }
 }
 

@@ -3,7 +3,9 @@ import {
   ArrowLeft,
   Check,
   Crown,
+  History,
   MapPin,
+  Pencil,
   Plus,
   Send,
   Trash2,
@@ -14,6 +16,8 @@ import {
 import {
   castChangeableVote,
   createProposal,
+  editCandidateWithHistory,
+  editEntityWithHistory,
   getMembersForLevel,
   inviteUserToEntity,
   registerCandidate,
@@ -28,10 +32,12 @@ import {
   EntityMembership,
   GuideStep,
   LEVEL_SPECS,
+  ParticipationHistoryEntry,
   Proposal,
   UserProfile,
   VoteRecord,
 } from '../types/governance';
+import { ParticipationHistoryModal } from './ParticipationHistoryModal';
 import { ProposalCard } from './ProposalCard';
 import { LinkifiedText, StepGuideBuilder, StepGuideViewer } from './StepGuide';
 import { UserBadge } from './UserProfileContext';
@@ -44,6 +50,8 @@ interface EntityWorkspaceProps {
   candidates: Candidate[];
   votes: VoteRecord[];
   proposals: Proposal[];
+  participationHistory?: ParticipationHistoryEntry[];
+  isUserRestricted?: boolean;
   onBack: () => void;
   onSignIn: () => void;
   isBlockedGroup?: boolean;
@@ -57,6 +65,8 @@ export function EntityWorkspace({
   candidates,
   votes,
   proposals,
+  participationHistory = [],
+  isUserRestricted = false,
   onBack,
   onSignIn,
   isBlockedGroup = false,
@@ -72,6 +82,31 @@ export function EntityWorkspace({
   const [candSteps, setCandSteps] = useState<GuideStep[]>([{ title: 'Entity Leadership Plan', text: '' }]);
   const [busy, setBusy] = useState(false);
 
+  // Entity edit state
+  const [editingEntity, setEditingEntity] = useState(false);
+  const [editEntName, setEditEntName] = useState(entity.name);
+  const [editEntDesc, setEditEntDesc] = useState(entity.description);
+  const [editEntReason, setEditEntReason] = useState('');
+  const [entEditBusy, setEntEditBusy] = useState(false);
+  const [entEditError, setEntEditError] = useState<string | null>(null);
+
+  // Entity Candidate edit state
+  const [editingCandId, setEditingCandId] = useState<string | null>(null);
+  const [editCandManifesto, setEditCandManifesto] = useState('');
+  const [editCandSteps, setEditCandSteps] = useState<GuideStep[]>([]);
+  const [editCandReason, setEditCandReason] = useState('');
+  const [candEditBusy, setCandEditBusy] = useState(false);
+  const [candEditError, setCandEditError] = useState<string | null>(null);
+
+  // History modal
+  const [historyModal, setHistoryModal] = useState<{
+    title: string;
+    subtitle?: string;
+    entries: ParticipationHistoryEntry[];
+    currentTitle?: string;
+    currentSummary?: string;
+  } | null>(null);
+
   const membersOfThisEntity = entityMembers.filter((m) => m.entityId === entity.id);
   const approvedMembers = membersOfThisEntity.filter((m) => m.status === 'approved');
   const pendingRequests = membersOfThisEntity.filter((m) => m.status === 'pending');
@@ -83,6 +118,12 @@ export function EntityWorkspace({
   const isApprovedMember = myMembership?.status === 'approved' || currentUser?.uid === entity.createdBy;
   const isInvited = myMembership?.status === 'invited';
   const canManageRequests = currentUser?.uid === entity.createdBy || currentUser?.uid === entity.leaderUid;
+  const writesDisabled = isBlockedGroup || isUserRestricted;
+
+  const entityHistory = participationHistory.filter(
+    (h) => h.targetType === 'entity' && h.targetId === entity.id
+  );
+  const entityEditCount = Math.max(entity.editCount || 0, entityHistory.length);
 
   // Candidates for Entity Leader
   const entityCandidates = candidates.filter(
@@ -205,7 +246,7 @@ export function EntityWorkspace({
       {/* Entity Header */}
       <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 flex-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
               <span className="font-semibold text-[#9A740B] dark:text-[#D4AF37]">
                 {LEVEL_SPECS[entity.level].label} · {entity.department} Department
@@ -217,13 +258,128 @@ export function EntityWorkspace({
                 <MapPin className="w-3.5 h-3.5" />
                 {entity.lat.toFixed(4)}, {entity.lng.toFixed(4)}
               </span>
+              {entityEditCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setHistoryModal({
+                        title: entity.name,
+                        subtitle: `${LEVEL_SPECS[entity.level].shortLabel} Entity · ${entityEditCount} archived ${
+                          entityEditCount === 1 ? 'edit' : 'edits'
+                        }`,
+                        entries: entityHistory,
+                        currentTitle: entity.name,
+                        currentSummary: entity.description,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 font-medium text-[#9A740B] dark:text-[#D4AF37] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                  >
+                    <History className="w-3 h-3" />
+                    History ({entityEditCount})
+                  </button>
+                </>
+              )}
+              {canManageRequests && !writesDisabled && !editingEntity && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditEntName(entity.name);
+                      setEditEntDesc(entity.description);
+                      setEditEntReason('');
+                      setEntEditError(null);
+                      setEditingEntity(true);
+                    }}
+                    className="inline-flex items-center gap-1 font-medium text-[#9A740B] dark:text-[#D4AF37] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Edit Entity
+                  </button>
+                </>
+              )}
             </div>
-            <h2 className="font-cinzel text-2xl font-bold text-stone-900 dark:text-stone-100">
-              {entity.name}
-            </h2>
-            <p className="text-sm text-stone-600 dark:text-stone-300 max-w-2xl break-words">
-              <LinkifiedText text={entity.description} />
-            </p>
+
+            {editingEntity && currentUser ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (entEditBusy) return;
+                  setEntEditBusy(true);
+                  setEntEditError(null);
+                  try {
+                    await editEntityWithHistory({
+                      entity,
+                      editor: currentUser,
+                      name: editEntName,
+                      description: editEntDesc,
+                      editReason: editEntReason,
+                    });
+                    setEditingEntity(false);
+                  } catch (err) {
+                    setEntEditError(err instanceof Error ? err.message : 'Unable to save entity edit.');
+                  } finally {
+                    setEntEditBusy(false);
+                  }
+                }}
+                className="mt-2 rounded-xl border border-[#D4AF37]/40 bg-stone-50 dark:bg-[#0B0D12] p-4 space-y-3"
+              >
+                {entEditError && (
+                  <div className="text-xs text-red-600 dark:text-red-400">{entEditError}</div>
+                )}
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={editEntName}
+                  onChange={(e) => setEditEntName(e.target.value)}
+                  placeholder="Entity name..."
+                  className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                />
+                <textarea
+                  rows={3}
+                  value={editEntDesc}
+                  onChange={(e) => setEditEntDesc(e.target.value)}
+                  placeholder="Entity charter & description..."
+                  className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                />
+                <input
+                  type="text"
+                  value={editEntReason}
+                  onChange={(e) => setEditEntReason(e.target.value)}
+                  placeholder="Optional edit note..."
+                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={entEditBusy}
+                    className="px-4 py-1.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {entEditBusy ? 'Saving...' : 'Save Entity & Archive Previous'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={entEditBusy}
+                    onClick={() => setEditingEntity(false)}
+                    className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <h2 className="font-cinzel text-2xl font-bold text-stone-900 dark:text-stone-100">
+                  {entity.name}
+                </h2>
+                <p className="text-sm text-stone-600 dark:text-stone-300 max-w-2xl break-words">
+                  <LinkifiedText text={entity.description} />
+                </p>
+              </>
+            )}
           </div>
 
           <div className="space-y-2 text-right">
@@ -414,6 +570,12 @@ export function EntityWorkspace({
             {entityCandidates.map((cand) => {
               const count = electionVotes.filter((v) => v.choice === cand.uid).length;
               const isSelected = myElectionVote?.choice === cand.uid;
+              const candHistory = participationHistory.filter(
+                (h) => h.targetType === 'candidate' && h.targetId === cand.id
+              );
+              const candEditCount = Math.max(cand.editCount || 0, candHistory.length);
+              const isCandOwner = currentUser?.uid === cand.uid;
+              const isEditingThis = editingCandId === cand.id;
               return (
                 <div
                   key={cand.id}
@@ -423,24 +585,141 @@ export function EntityWorkspace({
                       : 'border-stone-200 dark:border-stone-800'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-start justify-between gap-2">
                     <UserBadge
                       uid={cand.uid}
                       displayName={cand.displayName}
                       photoURL={cand.photoURL}
                       size="sm"
                     />
-                    <span className="font-mono text-xs tabular-nums text-[#9A740B] dark:text-[#D4AF37] shrink-0">
-                      {count} {count === 1 ? 'vote' : 'votes'}
-                    </span>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <span className="font-mono text-xs tabular-nums text-[#9A740B] dark:text-[#D4AF37]">
+                        {count} {count === 1 ? 'vote' : 'votes'}
+                      </span>
+                      <div className="flex items-center gap-2.5">
+                        {candEditCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setHistoryModal({
+                                title: `${cand.displayName} — Entity Leader Platform`,
+                                subtitle: `${entity.name} · ${candEditCount} archived ${
+                                  candEditCount === 1 ? 'edit' : 'edits'
+                                }`,
+                                entries: candHistory,
+                                currentSummary: cand.manifesto,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500 dark:text-stone-400 hover:text-[#9A740B] dark:hover:text-[#D4AF37] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                          >
+                            <History className="w-3 h-3" />
+                            History ({candEditCount})
+                          </button>
+                        )}
+                        {isCandOwner && !writesDisabled && !isEditingThis && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCandId(cand.id);
+                              setEditCandManifesto(cand.manifesto);
+                              setEditCandSteps(
+                                (cand.steps || []).map((s) => ({
+                                  title: s.title || '',
+                                  text: s.text || '',
+                                  videoUrl: s.videoUrl || '',
+                                  imageUrl: s.imageUrl || '',
+                                  linkUrl: s.linkUrl || '',
+                                  linkLabel: s.linkLabel || '',
+                                }))
+                              );
+                              setEditCandReason('');
+                              setCandEditError(null);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9A740B] dark:text-[#D4AF37] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Edit
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <p className="text-xs text-stone-600 dark:text-stone-300 break-words">
-                    <LinkifiedText text={cand.manifesto} />
-                  </p>
-                  <StepGuideViewer steps={cand.steps} />
+
+                  {isEditingThis && currentUser ? (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (candEditBusy) return;
+                        setCandEditBusy(true);
+                        setCandEditError(null);
+                        try {
+                          await editCandidateWithHistory({
+                            candidate: cand,
+                            editor: currentUser,
+                            manifesto: editCandManifesto,
+                            steps: editCandSteps,
+                            editReason: editCandReason,
+                          });
+                          setEditingCandId(null);
+                        } catch (err) {
+                          setCandEditError(
+                            err instanceof Error ? err.message : 'Unable to save candidacy edit.'
+                          );
+                        } finally {
+                          setCandEditBusy(false);
+                        }
+                      }}
+                      className="rounded-xl border border-[#D4AF37]/40 bg-stone-50 dark:bg-[#0B0D12] p-3 space-y-2.5"
+                    >
+                      {candEditError && (
+                        <div className="text-xs text-red-600 dark:text-red-400">{candEditError}</div>
+                      )}
+                      <textarea
+                        rows={2}
+                        required
+                        value={editCandManifesto}
+                        onChange={(e) => setEditCandManifesto(e.target.value)}
+                        placeholder="Updated entity leadership platform..."
+                        className="w-full px-3 py-1.5 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                      />
+                      <StepGuideBuilder steps={editCandSteps} onChange={setEditCandSteps} maxSteps={5} />
+                      <input
+                        type="text"
+                        value={editCandReason}
+                        onChange={(e) => setEditCandReason(e.target.value)}
+                        placeholder="Optional edit note..."
+                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={candEditBusy}
+                          className="px-3 py-1.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          {candEditBusy ? 'Saving...' : 'Save & Archive Previous'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={candEditBusy}
+                          onClick={() => setEditingCandId(null)}
+                          className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <p className="text-xs text-stone-600 dark:text-stone-300 whitespace-pre-line break-words">
+                        <LinkifiedText text={cand.manifesto} />
+                      </p>
+                      <StepGuideViewer steps={cand.steps} />
+                    </>
+                  )}
+
                   <button
                     type="button"
-                    disabled={!isApprovedMember || busy}
+                    disabled={!isApprovedMember || busy || writesDisabled}
                     onClick={() => handleVoteEntityLeader(cand.uid)}
                     className={`w-full py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
                       isSelected
@@ -613,11 +892,29 @@ export function EntityWorkspace({
             </div>
           ) : (
             discussions.map((p) => (
-              <ProposalCard key={p.id} proposal={p} votes={votes} currentUser={currentUser} />
+              <ProposalCard
+                key={p.id}
+                proposal={p}
+                votes={votes}
+                currentUser={currentUser}
+                participationHistory={participationHistory}
+                isUserRestricted={isUserRestricted}
+                isBlockedGroup={isBlockedGroup}
+              />
             ))
           )}
         </div>
       </div>
+
+      <ParticipationHistoryModal
+        open={Boolean(historyModal)}
+        onClose={() => setHistoryModal(null)}
+        title={historyModal?.title || ''}
+        subtitle={historyModal?.subtitle}
+        entries={historyModal?.entries || []}
+        currentTitle={historyModal?.currentTitle}
+        currentSummary={historyModal?.currentSummary}
+      />
     </div>
   );
 }

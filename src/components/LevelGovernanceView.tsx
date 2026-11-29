@@ -8,9 +8,11 @@ import {
   Crown,
   Flag,
   Gavel,
+  History,
   Layers,
   Lock,
   MapPin,
+  Pencil,
   Plus,
   Shield,
   UserMinus,
@@ -22,6 +24,7 @@ import {
   castChangeableVote,
   completeApprovedFamilyJoin,
   createProposal,
+  editCandidateWithHistory,
   getFamilyMemberBreakdown,
   getMemberActivityStatus,
   getMembersForLevel,
@@ -50,6 +53,7 @@ import {
   Jurisdiction,
   LEVEL_SPECS,
   LevelSubTab,
+  ParticipationHistoryEntry,
   PaymentRecord,
   PlatformPaymentConfig,
   Proposal,
@@ -59,6 +63,7 @@ import {
   VoteRecord,
 } from '../types/governance';
 import { CourtTerritoryPicker } from './CourtTerritoryPicker';
+import { ParticipationHistoryModal } from './ParticipationHistoryModal';
 import { ProposalCard } from './ProposalCard';
 import { LinkifiedText, StepGuideBuilder, StepGuideViewer } from './StepGuide';
 import { UserBadge, useUserProfileModal } from './UserProfileContext';
@@ -86,6 +91,7 @@ interface LevelGovernanceViewProps {
   userModerations?: UserModerationRecord[];
   blockedGroupIds?: Set<string>;
   isUserRestricted?: boolean;
+  participationHistory?: ParticipationHistoryEntry[];
   onEnterEntity: (entity: CivicEntity) => void;
   onOpenCreateEntity: () => void;
   onSignIn: () => void;
@@ -126,6 +132,7 @@ export function LevelGovernanceView({
   userModerations = [],
   blockedGroupIds,
   isUserRestricted = false,
+  participationHistory = [],
   onEnterEntity,
   onOpenCreateEntity,
   onSignIn,
@@ -144,6 +151,15 @@ export function LevelGovernanceView({
   const [candManifesto, setCandManifesto] = useState('');
   const [candSteps, setCandSteps] = useState<GuideStep[]>([{ title: 'Platform Commitment', text: '' }]);
   const [paidCandidatePayment, setPaidCandidatePayment] = useState<PaymentRecord | null>(null);
+
+  // Candidate edit & history modal state
+  const [editingCandId, setEditingCandId] = useState<string | null>(null);
+  const [editCandManifesto, setEditCandManifesto] = useState('');
+  const [editCandSteps, setEditCandSteps] = useState<GuideStep[]>([]);
+  const [editCandReason, setEditCandReason] = useState('');
+  const [candEditBusy, setCandEditBusy] = useState(false);
+  const [candEditError, setCandEditError] = useState<string | null>(null);
+  const [candHistoryTarget, setCandHistoryTarget] = useState<Candidate | null>(null);
 
   // Quick composer state for the current tab
   const [composerOpen, setComposerOpen] = useState(false);
@@ -513,6 +529,9 @@ export function LevelGovernanceView({
                 proposal={p}
                 votes={votes}
                 currentUser={currentUser}
+                participationHistory={participationHistory}
+                isUserRestricted={isUserRestricted}
+                isBlockedGroup={isGroupBlocked}
                 onReportDisagreement={
                   p.kind === 'command' || p.kind === 'force_command'
                     ? (orig) => {
@@ -689,7 +708,15 @@ export function LevelGovernanceView({
               </h4>
               <div className="space-y-4">
                 {cascadedGlobalLaws.map((p) => (
-                  <ProposalCard key={p.id} proposal={p} votes={votes} currentUser={currentUser} />
+                  <ProposalCard
+                    key={p.id}
+                    proposal={p}
+                    votes={votes}
+                    currentUser={currentUser}
+                    participationHistory={participationHistory}
+                    isUserRestricted={isUserRestricted}
+                    isBlockedGroup={Boolean(blockedGroupIds?.has('global'))}
+                  />
                 ))}
               </div>
             </div>
@@ -1012,6 +1039,12 @@ export function LevelGovernanceView({
               {levelCandidates.map((c) => {
                 const count = electionVotes.filter((v) => v.choice === c.uid).length;
                 const isSelected = myElectionVote?.choice === c.uid;
+                const candHistory = participationHistory.filter(
+                  (h) => h.targetType === 'candidate' && h.targetId === c.id
+                );
+                const candEditCount = Math.max(c.editCount || 0, candHistory.length);
+                const isCandOwner = currentUser?.uid === c.uid;
+                const isEditingThis = editingCandId === c.id;
                 return (
                   <div
                     key={c.id}
@@ -1019,7 +1052,7 @@ export function LevelGovernanceView({
                       isSelected ? 'border-[#D4AF37]' : 'border-stone-200 dark:border-stone-800'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-start justify-between gap-2">
                       <UserBadge
                         uid={c.uid}
                         displayName={c.displayName}
@@ -1027,14 +1060,124 @@ export function LevelGovernanceView({
                         subtitle={`Paid ${c.amountUsd || aliradaConfig.pointsAmount} pts via Alirada (${c.paidYear})`}
                         size="md"
                       />
-                      <span className="font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums shrink-0">
-                        {count} {count === 1 ? 'vote' : 'votes'}
-                      </span>
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span className="font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                          {count} {count === 1 ? 'vote' : 'votes'}
+                        </span>
+                        <div className="flex items-center gap-2.5">
+                          {candEditCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setCandHistoryTarget(c)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500 dark:text-stone-400 hover:text-[#9A740B] dark:hover:text-[#D4AF37] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              <History className="w-3 h-3" />
+                              History ({candEditCount})
+                            </button>
+                          )}
+                          {isCandOwner && !writesDisabled && !isEditingThis && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCandId(c.id);
+                                setEditCandManifesto(c.manifesto);
+                                setEditCandSteps(
+                                  (c.steps || []).map((s) => ({
+                                    title: s.title || '',
+                                    text: s.text || '',
+                                    videoUrl: s.videoUrl || '',
+                                    imageUrl: s.imageUrl || '',
+                                    linkUrl: s.linkUrl || '',
+                                    linkLabel: s.linkLabel || '',
+                                  }))
+                                );
+                                setEditCandReason('');
+                                setCandEditError(null);
+                              }}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9A740B] dark:text-[#D4AF37] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                    <p className="text-sm text-stone-600 dark:text-stone-300 break-words">
-                      <LinkifiedText text={c.manifesto} />
-                    </p>
-                    <StepGuideViewer steps={c.steps} />
+
+                    {isEditingThis && currentUser ? (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (candEditBusy) return;
+                          setCandEditBusy(true);
+                          setCandEditError(null);
+                          try {
+                            await editCandidateWithHistory({
+                              candidate: c,
+                              editor: currentUser,
+                              manifesto: editCandManifesto,
+                              steps: editCandSteps,
+                              editReason: editCandReason,
+                            });
+                            setEditingCandId(null);
+                          } catch (err) {
+                            setCandEditError(
+                              err instanceof Error ? err.message : 'Unable to save candidacy edit.'
+                            );
+                          } finally {
+                            setCandEditBusy(false);
+                          }
+                        }}
+                        className="rounded-xl border border-[#D4AF37]/40 bg-stone-50 dark:bg-[#0B0D12] p-3.5 space-y-3"
+                      >
+                        {candEditError && (
+                          <div className="text-xs text-red-600 dark:text-red-400">
+                            {candEditError}
+                          </div>
+                        )}
+                        <textarea
+                          rows={3}
+                          required
+                          value={editCandManifesto}
+                          onChange={(e) => setEditCandManifesto(e.target.value)}
+                          placeholder="Updated leadership vision and governance platform..."
+                          className="w-full px-3 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                        />
+                        <StepGuideBuilder steps={editCandSteps} onChange={setEditCandSteps} maxSteps={6} />
+                        <input
+                          type="text"
+                          value={editCandReason}
+                          onChange={(e) => setEditCandReason(e.target.value)}
+                          placeholder="Optional edit note..."
+                          className="w-full px-3 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={candEditBusy}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                          >
+                            {candEditBusy ? 'Saving...' : 'Save Platform & Archive Previous'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={candEditBusy}
+                            onClick={() => setEditingCandId(null)}
+                            className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <p className="text-sm text-stone-600 dark:text-stone-300 whitespace-pre-line break-words">
+                          <LinkifiedText text={c.manifesto} />
+                        </p>
+                        <StepGuideViewer steps={c.steps} />
+                      </>
+                    )}
+
                     <button
                       type="button"
                       disabled={!voteEligibility.eligible || busy || writesDisabled}
@@ -1600,6 +1743,24 @@ export function LevelGovernanceView({
         );
       })()}
 
+      <ParticipationHistoryModal
+        open={Boolean(candHistoryTarget)}
+        onClose={() => setCandHistoryTarget(null)}
+        title={
+          candHistoryTarget
+            ? `${candHistoryTarget.displayName} — ${spec.shortLabel} Leader Platform`
+            : ''
+        }
+        subtitle={`${scopeName} · ${candHistoryTarget?.paidYear || currentYear}`}
+        entries={
+          candHistoryTarget
+            ? participationHistory.filter(
+                (h) => h.targetType === 'candidate' && h.targetId === candHistoryTarget.id
+              )
+            : []
+        }
+        currentSummary={candHistoryTarget?.manifesto}
+      />
     </div>
   );
 }

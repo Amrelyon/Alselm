@@ -66,6 +66,7 @@ import {
   LEVEL_SPECS,
   LevelSubTab,
   NotificationItem,
+  ParticipationHistoryEntry,
   PaymentRecord,
   PlatformPaymentConfig,
   Proposal,
@@ -125,6 +126,7 @@ export default function App() {
   const [adminDelegates, setAdminDelegates] = useState<AdminDelegateRecord[]>([]);
   const [adminLeadApprovals, setAdminLeadApprovals] = useState<AdminLeadApprovalRecord[]>([]);
   const [globalCourtSeats, setGlobalCourtSeats] = useState<GlobalCourtSeatRecord[]>([]);
+  const [participationHistory, setParticipationHistory] = useState<ParticipationHistoryEntry[]>([]);
 
   const [route, setRoute] = useState<ActiveRoute>({ view: 'map' });
   const [createEntityOpen, setCreateEntityOpen] = useState(false);
@@ -286,6 +288,21 @@ export default function App() {
         query(collection(db, 'blockedGroups'), where('groupType', 'in', ['jurisdiction', 'entity'])),
         (snap) => setBlockedGroups(snap.docs.map((d) => d.data() as BlockedGroupRecord)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'blockedGroups')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'participationHistory'),
+          where('targetType', 'in', ['proposal', 'comment', 'candidate', 'entity'])
+        ),
+        (snap) => {
+          const list = snap.docs.map((d) => d.data() as ParticipationHistoryEntry);
+          list.sort((a, b) => (a.version || 0) - (b.version || 0));
+          setParticipationHistory(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'participationHistory')
       )
     );
 
@@ -1125,6 +1142,8 @@ export default function App() {
                 isGlobalCourtMember={isGlobalCourtMember}
                 myGlobalCourtProof={myGlobalCourtProof}
                 hasSyncedGlobalCourtSeat={Boolean(myFirestoreSeat)}
+                participationHistory={participationHistory}
+                isUserRestricted={myModerationState.restricted}
                 onSignIn={handleSignIn}
               />
             )}
@@ -1226,6 +1245,7 @@ export default function App() {
                 userModerations={userModerations}
                 blockedGroupIds={blockedGroupIds}
                 isUserRestricted={myModerationState.restricted}
+                participationHistory={participationHistory}
                 onEnterEntity={(ent) => setRoute({ view: 'entity', entityId: ent.id })}
                 onOpenCreateEntity={() => setCreateEntityOpen(true)}
                 onSignIn={handleSignIn}
@@ -1251,6 +1271,8 @@ export default function App() {
                 candidates={candidates}
                 votes={votes}
                 proposals={proposals}
+                participationHistory={participationHistory}
+                isUserRestricted={myModerationState.restricted}
                 isBlockedGroup={blockedGroupIds.has(activeEntity.id)}
                 onBack={() =>
                   navigateToLevel(

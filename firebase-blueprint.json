@@ -87,6 +87,9 @@
         "lng": { "type": "number" },
         "leaderUid": { "type": "string", "maxLength": 128 },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "editCount": { "type": "number" },
+        "lastEditedAt": { "type": "string", "format": "date-time" },
+        "lastHistoryId": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -129,7 +132,11 @@
         "paymentProvider": { "type": "string", "enum": ["alirada"] },
         "paidYear": { "type": "number" },
         "amountUsd": { "type": "number" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "editCount": { "type": "number" },
+        "lastEditedAt": { "type": "string", "format": "date-time" },
+        "lastHistoryId": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "targetType", "level", "scopeId", "uid", "displayName", "manifesto", "steps", "paidYear", "amountUsd", "createdAt"]
     },
@@ -187,6 +194,9 @@
         "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "authorPhoto": { "type": "string", "maxLength": 1000 },
+        "editCount": { "type": "number" },
+        "lastEditedAt": { "type": "string", "format": "date-time" },
+        "lastHistoryId": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -205,7 +215,11 @@
         "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "parentCommentId": { "type": "string", "maxLength": 128 },
         "isPosterReply": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "editCount": { "type": "number" },
+        "lastEditedAt": { "type": "string", "format": "date-time" },
+        "lastHistoryId": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "proposalId", "authorUid", "authorName", "text", "isPosterReply", "createdAt"]
     },
@@ -461,6 +475,32 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "displayName", "level", "scopeId", "scopeName", "candidateId", "voteId", "createdAt", "updatedAt"]
+    },
+    "ParticipationHistory": {
+      "title": "ParticipationHistory",
+      "description": "Immutable append-only audit snapshot recording the exact previous state whenever any citizen edits their participation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["proposal", "comment", "candidate", "entity"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentProposalId": { "type": "string", "maxLength": 128 },
+        "targetKind": { "type": "string", "maxLength": 64 },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "version": { "type": "number" },
+        "editorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "editorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "editorPhoto": { "type": "string", "maxLength": 1000 },
+        "editReason": { "type": "string", "maxLength": 400 },
+        "previousTitle": { "type": "string", "maxLength": 200 },
+        "previousSummary": { "type": "string", "maxLength": 3000 },
+        "previousSteps": { "type": "array", "description": "Exact previous GuideStep list prior to edit." },
+        "previousBallotOptions": { "type": "array", "description": "Exact previous BallotOption list prior to edit." },
+        "previousVersionAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetType", "targetId", "level", "scopeId", "version", "editorUid", "editorName", "previousSummary", "createdAt"]
     }
   },
   "firestore": {
@@ -547,6 +587,10 @@
     "/globalCourtSeats/{uid}": {
       "schema": { "$ref": "#/entities/GlobalCourtSeat" },
       "description": "Verified Global Court seats backed by National or Global Leader elections."
+    },
+    "/participationHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/ParticipationHistory" },
+      "description": "Immutable append-only log of previous participation states before each edit."
     }
   }
 }
