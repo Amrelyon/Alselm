@@ -24,6 +24,8 @@ interface ParticipationDirectorProps {
   jurisdictions: Jurisdiction[];
   entities: CivicEntity[];
   entityMembers: EntityMembership[];
+  blockedGroupIds?: Set<string>;
+  isUserRestricted?: boolean;
   initialKind?: ProposalKind;
   initialLevel?: GovernanceLevel;
   initialScopeId?: string;
@@ -100,6 +102,8 @@ export function ParticipationDirector({
   jurisdictions,
   entities,
   entityMembers,
+  blockedGroupIds,
+  isUserRestricted = false,
   initialKind = 'majority_law',
   initialLevel = 'global',
   initialScopeId,
@@ -184,9 +188,15 @@ export function ParticipationDirector({
     setNewOptionText('');
   };
 
+  const selectedTargetBlocked = Boolean(
+    blockedGroupIds?.has(resolvedScope.id) ||
+      (kind === 'entity_discussion' && resolvedEntity && blockedGroupIds?.has(resolvedEntity.id))
+  );
+  const writesDisabled = isUserRestricted || selectedTargetBlocked;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !summary.trim() || submitting) return;
+    if (!title.trim() || !summary.trim() || submitting || writesDisabled) return;
     setSubmitting(true);
     setFeedback(null);
     try {
@@ -487,6 +497,12 @@ export function ParticipationDirector({
             <StepGuideBuilder steps={steps} onChange={setSteps} />
           </div>
 
+          {selectedTargetBlocked && (
+            <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-700 dark:text-red-300">
+              The selected group or entity is currently blocked by the Admin Panel. New submissions here are paused until unblocked.
+            </div>
+          )}
+
           {feedback && (
             <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
               {feedback}
@@ -496,7 +512,7 @@ export function ParticipationDirector({
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || writesDisabled}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-sm transition-colors disabled:opacity-50 cursor-pointer"
             >
               <Send className="w-4 h-4" />

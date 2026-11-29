@@ -27,6 +27,7 @@ import {
   VoteRecord,
 } from '../types/governance';
 import { LinkifiedText, StepGuideViewer } from './StepGuide';
+import { UserBadge, useUserProfileModal } from './UserProfileContext';
 
 interface ProposalCardProps {
   proposal: Proposal;
@@ -60,6 +61,7 @@ export function ProposalCard({
   const [replyingTo, setReplyingTo] = useState<ProposalComment | null>(null);
   const [submittingComment, setSubmittingComment] = useState(false);
   const [votingBusy, setVotingBusy] = useState(false);
+  const { openUserProfile } = useUserProfileModal();
 
   const proposalVotes = votes.filter((v) => v.targetKey === proposal.id);
   const myVote = currentUser ? proposalVotes.find((v) => v.uid === currentUser.uid) : undefined;
@@ -163,9 +165,13 @@ export function ProposalCard({
             <span aria-hidden="true">·</span>
             <span className="capitalize">Status: {proposal.status}</span>
           </div>
-          <span className="text-stone-500 dark:text-stone-400">
-            By {proposal.authorName}
-          </span>
+          <UserBadge
+            uid={proposal.authorUid}
+            displayName={proposal.authorName}
+            photoURL={proposal.authorPhoto}
+            size="xs"
+            prefix="By"
+          />
         </div>
 
         <h4 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100 leading-snug">
@@ -177,14 +183,28 @@ export function ProposalCard({
       </div>
 
       {proposal.taggedUsersSummary && proposal.taggedUsersSummary.length > 0 && (
-        <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400 pt-1">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400 pt-1">
           <Users className="w-3.5 h-3.5 text-[#C59B27] dark:text-[#D4AF37] shrink-0" />
-          <span>
-            Tagged & Notified ({proposal.level} level):{' '}
-            <span className="text-stone-800 dark:text-stone-200 font-medium">
-              {proposal.taggedUsersSummary.join(', ')}
-            </span>
-          </span>
+          <span>Tagged &amp; Notified ({proposal.level} level):</span>
+          {proposal.taggedUsersSummary.map((name, idx) => {
+            const taggedUid = proposal.taggedUserIds?.[idx];
+            return taggedUid ? (
+              <button
+                key={`${taggedUid}_${idx}`}
+                type="button"
+                onClick={() => openUserProfile(taggedUid, { uid: taggedUid, displayName: name })}
+                className="text-stone-800 dark:text-stone-200 font-medium hover:text-[#9A740B] dark:hover:text-[#D4AF37] hover:underline cursor-pointer bg-transparent border-0 p-0"
+              >
+                {name}
+                {idx < proposal.taggedUsersSummary.length - 1 ? ',' : ''}
+              </button>
+            ) : (
+              <span key={`${name}_${idx}`} className="text-stone-800 dark:text-stone-200 font-medium">
+                {name}
+                {idx < proposal.taggedUsersSummary.length - 1 ? ',' : ''}
+              </span>
+            );
+          })}
         </div>
       )}
 
@@ -334,9 +354,12 @@ export function ProposalCard({
                     className="rounded-lg bg-stone-50 dark:bg-[#0B0D12] border border-stone-200 dark:border-stone-800 p-3 space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-stone-800 dark:text-stone-200">
-                        {c.authorName}
-                      </span>
+                      <UserBadge
+                        uid={c.authorUid}
+                        displayName={c.authorName}
+                        photoURL={c.authorPhoto}
+                        size="xs"
+                      />
                       {currentUser && (
                         <button
                           type="button"
@@ -358,9 +381,12 @@ export function ProposalCard({
                       >
                         <div className="flex items-center gap-2 text-xs">
                           <CornerDownRight className="w-3 h-3 text-[#D4AF37]" />
-                          <span className="font-semibold text-stone-800 dark:text-stone-200">
-                            {rep.authorName}
-                          </span>
+                          <UserBadge
+                            uid={rep.authorUid}
+                            displayName={rep.authorName}
+                            photoURL={rep.authorPhoto}
+                            size="xs"
+                          />
                           {rep.isPosterReply && (
                             <span className="text-[11px] font-medium text-[#B38714] dark:text-[#D4AF37]">
                               · Poster Reply

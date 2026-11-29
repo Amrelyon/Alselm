@@ -7,6 +7,10 @@
 4. **Recipient-Scoped Notifications**: `/notifications/{notificationId}` list and get queries are strictly restricted so `resource.data.recipientUid == request.auth.uid`.
 5. **Owner-Scoped Payments**: `/payments/{paymentId}` read and list queries are strictly restricted so `resource.data.uid == request.auth.uid`.
 6. **Parent-Verified Comments**: `/proposals/{proposalId}/comments/{commentId}` requires the parent `/proposals/{proposalId}` document to exist, and `isPosterReply == true` is only permitted if `request.auth.uid` matches the parent proposal's `authorUid`.
+7. **Family Active-Member Majority Join Gate**: Changing `familyId` on `/users/{userId}` to a non-empty Family requires either `jurisdictions/{familyId}.createdBy == request.auth.uid` or an `approved` (single-use) `/familyJoinRequests/{familyId}_{uid}` record approved by a majority of active Family members.
+8. **Global Court Highest Authority**: Only verified Global Court Members (elected National/Global Leaders backed by `/globalCourtSeats/{uid}` or bootstrap Global Court steward) can approve or reject Admin Panel Leaders (`/adminLeadApprovals`) and Admin Delegates (`/adminDelegates`). Regular users and unapproved delegates cannot self-approve or moderate.
+9. **Moderation & Group Block Enforcement**: Blocked or actively frozen users (`/userModeration/{uid}`) are denied creating content or voting, and blocked jurisdictions/entities (`/blockedGroups/{groupId}`) reject new proposals and entity joins.
+10. **Atomic Active-Member Family Removal**: Removing an existing member from `/users/{targetUid}` (`familyId = ''`, `familyName = ''`) by a fellow Family member is permitted ONLY when an atomic `getAfter(/familyRemovalRequests/{familyId}_{targetUid}).status == 'removed'` record exists in the same batch.
 
 ## 2. Dirty Dozen Adversarial Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated Write**: Writing to `/proposals/p1` with `request.auth == null`.
@@ -21,3 +25,6 @@
 10. **Client Timestamp Forgery**: Creating `/proposals/p1` with `createdAt` set to a past client timestamp instead of `request.time`.
 11. **Poster Reply Spoofing**: Non-author `u2` posting a comment with `isPosterReply: true` on a proposal authored by `u1`.
 12. **Payment Amount Manipulation**: Creating `/payments/pay1` with `purpose: "candidacy_fee"` and `amountUsd: 0` or negative amount.
+13. **Direct Family Join Bypass / Ticket Reuse**: User `u2` updating `users/u2.familyId` to an existing Family created by `u1` without an `approved` `familyJoinRequests/{familyId}_u2` (including reusing a `completed` ticket after being removed).
+14. **Self-Approving Admin Delegate**: Delegate or regular user setting `adminDelegates/u2.globalCourtStatus = "approved"` without Global Court Member credentials.
+15. **Unauthorized Family Removal Bypass**: Non-member or fellow member clearing `users/u1.familyId` without an atomic `familyRemovalRequests/{familyId}_u1` transitioning to `status: "removed"`.

@@ -11,22 +11,34 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AdminDelegateRecord,
+  AdminDelegateTask,
+  AdminLeadApprovalRecord,
   BallotOption,
+  BlockedGroupRecord,
   Candidate,
   CivicEntity,
   DepartmentName,
   EntityMembership,
+  FamilyJoinRequest,
+  FamilyRemovalRequest,
   ForceMember,
   GeoBounds,
+  GlobalCourtApprovalStatus,
+  GlobalCourtSeatRecord,
   GovernanceLevel,
   GuideStep,
   Jurisdiction,
+  ModerationReportReason,
   NotificationItem,
   PaymentRecord,
+  PlatformPaymentConfig,
   Proposal,
   ProposalComment,
   ProposalKind,
+  UserModerationRecord,
   UserProfile,
+  UserReport,
   VoteRecord,
 } from '../types/governance';
 import { db, handleFirestoreError, OperationType, safeExternalUrl } from './firebase';
@@ -82,16 +94,24 @@ export async function ensureUserProfile(firebaseUser: {
     const snap = await getDoc(userRef);
     if (snap.exists()) {
       const data = snap.data() as UserProfile;
-      // Backfill Universal ID once for accounts created prior to Universal ID rollout
-      if (!data.universalId) {
+      // Backfill Universal ID or refresh activity timestamp if missing/stale (>15 min)
+      const nowMs = Date.now();
+      const missingUniversal = !data.universalId;
+      const staleActivity = !data.lastActiveMs || nowMs - data.lastActiveMs > 15 * 60_000;
+      if (missingUniversal || staleActivity) {
         try {
-          await updateDoc(userRef, {
-            universalId,
+          const patch: Record<string, unknown> = {
+            lastActiveMs: nowMs,
             updatedAt: serverTimestamp(),
-          });
-          data.universalId = universalId;
+          };
+          if (missingUniversal) {
+            patch.universalId = universalId;
+            data.universalId = universalId;
+          }
+          data.lastActiveMs = nowMs;
+          await updateDoc(userRef, patch);
         } catch {
-          data.universalId = universalId;
+          if (missingUniversal) data.universalId = universalId;
         }
       }
       // Ensure private PII doc exists
@@ -111,11 +131,13 @@ export async function ensureUserProfile(firebaseUser: {
       return data;
     }
 
+    const nowMs = Date.now();
     const newProfile: Record<string, unknown> = {
       uid: firebaseUser.uid,
       universalId,
       displayName: (firebaseUser.displayName || 'Citizen').slice(0, 120),
       bio: '',
+      lastActiveMs: nowMs,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -140,9 +162,22 @@ export async function ensureUserProfile(firebaseUser: {
       displayName: (firebaseUser.displayName || 'Citizen').slice(0, 120),
       photoURL: firebaseUser.photoURL || '',
       bio: '',
+      lastActiveMs: nowMs,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${firebaseUser.uid}`);
+  }
+}
+
+export async function touchUserActivity(uid: string): Promise<void> {
+  if (!uid) return;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      lastActiveMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking activity heartbeat
   }
 }
 
@@ -167,6 +202,7 @@ export async function updateUserProfile(
 ): Promise<void> {
   const userRef = doc(db, 'users', uid);
   const payload: Record<string, unknown> = {
+    lastActiveMs: Date.now(),
     updatedAt: serverTimestamp(),
   };
 
@@ -589,7 +625,7 @@ export async function recordAliradaPayment(params: {
 }
 
 export async function registerCandidate(params: {
-  targetType: 'level_leader' | 'entity_leader';
+  targetType: 'level_leader' | 'entity_leader' | 'admin_lead';
   level: GovernanceLevel;
   scopeId: string;
   entityId?: string;
@@ -601,9 +637,12 @@ export async function registerCandidate(params: {
   amountUsd: number;
 }): Promise<Candidate> {
   const year = new Date().getFullYear();
-  const baseKey = params.targetType === 'entity_leader' && params.entityId
-    ? `cand_ent_${params.entityId}_${year}_${params.user.uid}`
-    : `cand_lvl_${params.level}_${params.scopeId}_${year}_${params.user.uid}`;
+  const baseKey =
+    params.targetType === 'admin_lead'
+      ? `cand_admin_${year}_${params.user.uid}`
+      : params.targetType === 'entity_leader' && params.entityId
+      ? `cand_ent_${params.entityId}_${year}_${params.user.uid}`
+      : `cand_lvl_${params.level}_${params.scopeId}_${year}_${params.user.uid}`;
   const id = baseKey.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 260);
 
   const cleanSteps = sanitizeSteps(params.steps);
@@ -944,4 +983,937 @@ export function computeMajorityTally(votes: VoteRecord[]) {
   }
 
   return { approve, reject, byUnit, unitApprove, unitReject };
+}
+
+export function isUserModerationActive(record?: UserModerationRecord | null): {
+  restricted: boolean;
+  kind: 'blocked' | 'frozen' | null;
+  untilMs?: number;
+  reason?: string;
+} {
+  if (!record || record.status === 'active') {
+    return { restricted: false, kind: null };
+  }
+  if (record.status === 'blocked') {
+    return { restricted: true, kind: 'blocked', reason: record.reason };
+  }
+  if (record.status === 'frozen' && Number(record.frozenUntilMs) > Date.now()) {
+    return {
+      restricted: true,
+      kind: 'frozen',
+      untilMs: Number(record.frozenUntilMs),
+      reason: record.reason,
+    };
+  }
+  return { restricted: false, kind: null };
+}
+
+export const FAMILY_ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function formatRelativeActivity(lastActiveMs?: number, nowMs = Date.now()): string {
+  if (!lastActiveMs || lastActiveMs <= 0) return 'No recorded activity';
+  const diff = Math.max(0, nowMs - lastActiveMs);
+  if (diff < 5 * 60_000) return 'Online now';
+  if (diff < 60 * 60_000) return `${Math.floor(diff / 60_000)}m ago`;
+  if (diff < 24 * 60 * 60_000) return `${Math.floor(diff / 3_600_000)}h ago`;
+  return `${Math.floor(diff / 86_400_000)}d ago`;
+}
+
+export function getMemberActivityStatus(
+  user: UserProfile,
+  userModerations: UserModerationRecord[] = [],
+  nowMs = Date.now()
+): {
+  active: boolean;
+  statusLabel: 'Active' | 'Inactive';
+  detail: string;
+  lastSeenText: string;
+} {
+  const modRecord = userModerations.find((m) => m.uid === user.uid);
+  const modState = isUserModerationActive(modRecord);
+  const lastSeenText = formatRelativeActivity(user.lastActiveMs, nowMs);
+
+  if (modState.restricted) {
+    return {
+      active: false,
+      statusLabel: 'Inactive',
+      detail: modState.kind === 'blocked' ? 'Blocked by Admin' : 'Frozen by Admin',
+      lastSeenText,
+    };
+  }
+
+  if (!user.lastActiveMs || nowMs - user.lastActiveMs > FAMILY_ACTIVE_WINDOW_MS) {
+    return {
+      active: false,
+      statusLabel: 'Inactive',
+      detail: user.lastActiveMs ? `Inactive (${lastSeenText})` : 'No recent activity',
+      lastSeenText,
+    };
+  }
+
+  return {
+    active: true,
+    statusLabel: 'Active',
+    detail: lastSeenText,
+    lastSeenText,
+  };
+}
+
+export function getFamilyMemberBreakdown(
+  familyId: string,
+  allUsers: UserProfile[],
+  userModerations: UserModerationRecord[] = [],
+  excludeUid?: string
+) {
+  const allMembers = allUsers.filter(
+    (u) => u.familyId === familyId && (!excludeUid || u.uid !== excludeUid)
+  );
+  const activeMembers = allMembers.filter((u) => getMemberActivityStatus(u, userModerations).active);
+  const inactiveMembers = allMembers.filter((u) => !getMemberActivityStatus(u, userModerations).active);
+  const votingPool = activeMembers.length > 0 ? activeMembers : allMembers;
+  const majorityThreshold = votingPool.length > 0 ? Math.floor(votingPool.length / 2) + 1 : 0;
+
+  return {
+    allMembers,
+    activeMembers,
+    inactiveMembers,
+    votingPool,
+    majorityThreshold,
+  };
+}
+
+export async function ensureSeededFamilyDoc(family: Jurisdiction, creatorUid: string): Promise<void> {
+  const ref = doc(db, 'jurisdictions', family.id);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: family.id,
+        level: 'family',
+        name: family.name.slice(0, 120),
+        parentId: family.parentId.slice(0, 128),
+        lat: family.lat,
+        lng: family.lng,
+        ...(family.bounds ? { bounds: normalizeBoundsLiteral(family.bounds) } : {}),
+        courtPinned: Boolean(family.courtPinned),
+        ...(typeof family.courtLat === 'number' ? { courtLat: family.courtLat } : {}),
+        ...(typeof family.courtLng === 'number' ? { courtLng: family.courtLng } : {}),
+        createdBy: creatorUid,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `jurisdictions/${family.id}`);
+  }
+}
+
+export async function requestJoinFamily(params: {
+  family: Jurisdiction;
+  applicant: UserProfile;
+  existingFamilyMembers: UserProfile[];
+  activeFamilyMembersCount?: number;
+}): Promise<void> {
+  const reqId = `${params.family.id}_${params.applicant.uid}`.slice(0, 260);
+  const reqRef = doc(db, 'familyJoinRequests', reqId);
+  const trackedMemberCount =
+    params.activeFamilyMembersCount !== undefined
+      ? params.activeFamilyMembersCount
+      : params.existingFamilyMembers.length;
+
+  try {
+    const snap = await getDoc(reqRef);
+    const batch = writeBatch(db);
+    const payload: Record<string, unknown> = {
+      id: reqId,
+      familyId: params.family.id,
+      familyName: params.family.name.slice(0, 120),
+      applicantUid: params.applicant.uid,
+      applicantName: params.applicant.displayName.slice(0, 120),
+      approvals: [],
+      rejections: [],
+      status: 'pending',
+      totalMembersAtAction: trackedMemberCount,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.applicant.photoURL) {
+      payload.applicantPhoto = params.applicant.photoURL.slice(0, 1000);
+    }
+    if (params.applicant.universalId) {
+      payload.applicantUniversalId = params.applicant.universalId.slice(0, 32);
+    }
+
+    if (snap.exists()) {
+      batch.update(reqRef, {
+        approvals: [],
+        rejections: [],
+        status: 'pending',
+        totalMembersAtAction: trackedMemberCount,
+        applicantName: params.applicant.displayName.slice(0, 120),
+        ...(params.applicant.photoURL ? { applicantPhoto: params.applicant.photoURL.slice(0, 1000) } : {}),
+        ...(params.applicant.universalId ? { applicantUniversalId: params.applicant.universalId.slice(0, 32) } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(reqRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    for (const member of params.existingFamilyMembers.slice(0, 20)) {
+      if (member.uid === params.applicant.uid) continue;
+      const notifId = makeId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientUid: member.uid,
+        senderUid: params.applicant.uid,
+        senderName: params.applicant.displayName.slice(0, 120),
+        type: 'family_join_request',
+        title: `Family Join Request: ${params.family.name}`,
+        message: `${params.applicant.displayName} requested to join "${params.family.name}". Majority approval from active Family members is required.`,
+        level: 'family',
+        scopeId: params.family.id,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `familyJoinRequests/${reqId}`);
+  }
+}
+
+export async function voteFamilyJoinRequest(params: {
+  request: FamilyJoinRequest;
+  voter: UserProfile;
+  accept: boolean;
+  activeFamilyMemberUids: string[];
+  fallbackMembersCount?: number;
+}): Promise<void> {
+  const reqRef = doc(db, 'familyJoinRequests', params.request.id);
+  const nextApprovals = params.request.approvals.filter((u) => u !== params.voter.uid);
+  const nextRejections = params.request.rejections.filter((u) => u !== params.voter.uid);
+
+  if (params.accept) {
+    nextApprovals.push(params.voter.uid);
+  } else {
+    nextRejections.push(params.voter.uid);
+  }
+
+  const activeSet = new Set(params.activeFamilyMemberUids);
+  if (activeSet.size > 0) activeSet.add(params.voter.uid);
+
+  const countedApprovals =
+    activeSet.size > 0 ? nextApprovals.filter((u) => activeSet.has(u)) : nextApprovals;
+  const countedRejections =
+    activeSet.size > 0 ? nextRejections.filter((u) => activeSet.has(u)) : nextRejections;
+
+  const activePoolCount = Math.max(
+    1,
+    activeSet.size > 0 ? activeSet.size : params.fallbackMembersCount || 1
+  );
+  const majorityThreshold = Math.floor(activePoolCount / 2) + 1;
+
+  let nextStatus: FamilyJoinRequest['status'] = 'pending';
+  if (countedApprovals.length >= majorityThreshold) {
+    nextStatus = 'approved';
+  } else if (countedRejections.length >= majorityThreshold) {
+    nextStatus = 'rejected';
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(reqRef, {
+      approvals: countedApprovals.slice(0, 100),
+      rejections: countedRejections.slice(0, 100),
+      status: nextStatus,
+      totalMembersAtAction: activePoolCount,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (nextStatus === 'approved' && params.request.status !== 'approved') {
+      const notifId = makeId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientUid: params.request.applicantUid,
+        senderUid: params.voter.uid,
+        senderName: params.voter.displayName.slice(0, 120),
+        type: 'family_join_approved',
+        title: `Accepted into ${params.request.familyName}`,
+        message: `Majority of active ${params.request.familyName} members (${countedApprovals.length}/${activePoolCount}) accepted your request to join.`,
+        level: 'family',
+        scopeId: params.request.familyId,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `familyJoinRequests/${params.request.id}`);
+  }
+}
+
+export async function completeApprovedFamilyJoin(
+  req: FamilyJoinRequest,
+  user: UserProfile
+): Promise<void> {
+  if (req.applicantUid !== user.uid || req.status !== 'approved') return;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', user.uid), {
+      familyId: req.familyId,
+      familyName: req.familyName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'familyJoinRequests', req.id), {
+      status: 'completed',
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `familyJoinRequests/${req.id}`);
+  }
+}
+
+export async function requestRemoveFamilyMember(params: {
+  family: Jurisdiction;
+  targetMember: UserProfile;
+  actor: UserProfile;
+  reason?: string;
+  activeFamilyMemberUids: string[];
+}): Promise<void> {
+  if (params.targetMember.uid === params.actor.uid) return;
+  const reqId = `${params.family.id}_${params.targetMember.uid}`.slice(0, 260);
+  const reqRef = doc(db, 'familyRemovalRequests', reqId);
+
+  const activeSet = new Set(params.activeFamilyMemberUids);
+  activeSet.add(params.actor.uid);
+  const activeCount = Math.max(1, activeSet.size);
+  const majorityThreshold = Math.floor(activeCount / 2) + 1;
+
+  const initialApprovals = [params.actor.uid];
+  const nextStatus: FamilyRemovalRequest['status'] =
+    initialApprovals.length >= majorityThreshold ? 'removed' : 'pending';
+
+  try {
+    const snap = await getDoc(reqRef);
+    const batch = writeBatch(db);
+    const baseFields: Record<string, unknown> = {
+      familyId: params.family.id,
+      familyName: params.family.name.slice(0, 120),
+      targetUid: params.targetMember.uid,
+      targetName: params.targetMember.displayName.slice(0, 120),
+      initiatedByUid: params.actor.uid,
+      initiatedByName: params.actor.displayName.slice(0, 120),
+      approvals: initialApprovals,
+      rejections: [],
+      status: nextStatus,
+      activeMembersAtAction: activeCount,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.targetMember.photoURL) {
+      baseFields.targetPhoto = params.targetMember.photoURL.slice(0, 1000);
+    }
+    if (params.targetMember.universalId) {
+      baseFields.targetUniversalId = params.targetMember.universalId.slice(0, 32);
+    }
+    if (params.reason?.trim()) {
+      baseFields.reason = params.reason.trim().slice(0, 500);
+    }
+
+    if (snap.exists()) {
+      batch.update(reqRef, {
+        initiatedByUid: params.actor.uid,
+        initiatedByName: params.actor.displayName.slice(0, 120),
+        reason: (params.reason || '').trim().slice(0, 500),
+        approvals: initialApprovals,
+        rejections: [],
+        status: nextStatus,
+        activeMembersAtAction: activeCount,
+        targetName: params.targetMember.displayName.slice(0, 120),
+        ...(params.targetMember.photoURL
+          ? { targetPhoto: params.targetMember.photoURL.slice(0, 1000) }
+          : {}),
+        ...(params.targetMember.universalId
+          ? { targetUniversalId: params.targetMember.universalId.slice(0, 32) }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(reqRef, {
+        id: reqId,
+        ...baseFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    if (nextStatus === 'removed') {
+      batch.update(doc(db, 'users', params.targetMember.uid), {
+        familyId: '',
+        familyName: '',
+        updatedAt: serverTimestamp(),
+      });
+      const notifId = makeId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientUid: params.targetMember.uid,
+        senderUid: params.actor.uid,
+        senderName: params.actor.displayName.slice(0, 120),
+        type: 'family_member_removed',
+        title: `Removed from ${params.family.name}`,
+        message: `Majority of active members (${initialApprovals.length}/${activeCount}) removed you from "${params.family.name}".`,
+        level: 'family',
+        scopeId: params.family.id,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      const recipients = Array.from(activeSet)
+        .filter((uid) => uid !== params.actor.uid && uid !== params.targetMember.uid)
+        .slice(0, 20);
+      for (const uid of recipients) {
+        const notifId = makeId('notif');
+        batch.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          recipientUid: uid,
+          senderUid: params.actor.uid,
+          senderName: params.actor.displayName.slice(0, 120),
+          type: 'family_removal_vote',
+          title: `Family Removal Motion: ${params.targetMember.displayName}`,
+          message: `${params.actor.displayName} proposed removing ${params.targetMember.displayName} from "${params.family.name}" (majority of active members required).`,
+          level: 'family',
+          scopeId: params.family.id,
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `familyRemovalRequests/${reqId}`);
+  }
+}
+
+export async function voteFamilyRemovalRequest(params: {
+  request: FamilyRemovalRequest;
+  voter: UserProfile;
+  approveRemoval: boolean;
+  activeFamilyMemberUids: string[];
+}): Promise<void> {
+  if (params.voter.uid === params.request.targetUid) return;
+  const reqRef = doc(db, 'familyRemovalRequests', params.request.id);
+
+  const activeSet = new Set(params.activeFamilyMemberUids);
+  activeSet.add(params.voter.uid);
+
+  const nextApprovals = params.request.approvals.filter(
+    (u) => u !== params.voter.uid && u !== params.request.targetUid
+  );
+  const nextRejections = params.request.rejections.filter(
+    (u) => u !== params.voter.uid && u !== params.request.targetUid
+  );
+
+  if (params.approveRemoval) {
+    nextApprovals.push(params.voter.uid);
+  } else {
+    nextRejections.push(params.voter.uid);
+  }
+
+  const countedApprovals = nextApprovals.filter((u) => activeSet.has(u));
+  const countedRejections = nextRejections.filter((u) => activeSet.has(u));
+
+  const activeCount = Math.max(1, activeSet.size);
+  const majorityThreshold = Math.floor(activeCount / 2) + 1;
+
+  let nextStatus: FamilyRemovalRequest['status'] = 'pending';
+  if (countedApprovals.length >= majorityThreshold) {
+    nextStatus = 'removed';
+  } else if (countedRejections.length >= majorityThreshold) {
+    nextStatus = 'rejected';
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(reqRef, {
+      approvals: countedApprovals.slice(0, 100),
+      rejections: countedRejections.slice(0, 100),
+      status: nextStatus,
+      activeMembersAtAction: activeCount,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (nextStatus === 'removed') {
+      batch.update(doc(db, 'users', params.request.targetUid), {
+        familyId: '',
+        familyName: '',
+        updatedAt: serverTimestamp(),
+      });
+      const notifId = makeId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientUid: params.request.targetUid,
+        senderUid: params.voter.uid,
+        senderName: params.voter.displayName.slice(0, 120),
+        type: 'family_member_removed',
+        title: `Removed from ${params.request.familyName}`,
+        message: `Majority of active members (${countedApprovals.length}/${activeCount}) removed you from "${params.request.familyName}".`,
+        level: 'family',
+        scopeId: params.request.familyId,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `familyRemovalRequests/${params.request.id}`);
+  }
+}
+
+export async function submitModerationReport(params: {
+  targetType: 'user' | 'group' | 'entity' | 'proposal';
+  targetId: string;
+  targetUid?: string;
+  targetName: string;
+  reason: ModerationReportReason;
+  details: string;
+  reporter: UserProfile;
+}): Promise<UserReport> {
+  const id = makeId('rep');
+  const payload: Record<string, unknown> = {
+    id,
+    targetType: params.targetType,
+    targetId: params.targetId.slice(0, 260),
+    targetName: params.targetName.trim().slice(0, 200) || 'Target',
+    reason: params.reason,
+    details: params.details.trim().slice(0, 1500),
+    reporterUid: params.reporter.uid,
+    reporterName: params.reporter.displayName.slice(0, 120),
+    status: 'open',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.targetUid) payload.targetUid = params.targetUid.slice(0, 128);
+
+  try {
+    await setDoc(doc(db, 'userReports', id), payload);
+    return {
+      ...(payload as unknown as UserReport),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `userReports/${id}`);
+  }
+}
+
+export async function updateModerationReportStatus(params: {
+  reportId: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  resolutionNote?: string;
+  reviewer: UserProfile;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'userReports', params.reportId), {
+      status: params.status,
+      ...(params.resolutionNote !== undefined
+        ? { resolutionNote: params.resolutionNote.trim().slice(0, 500) }
+        : {}),
+      reviewedBy: params.reviewer.uid,
+      reviewedByName: params.reviewer.displayName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `userReports/${params.reportId}`);
+  }
+}
+
+export async function setUserModerationStatus(params: {
+  targetUid: string;
+  targetName: string;
+  status: 'active' | 'frozen' | 'blocked';
+  freezeHours?: number;
+  freezeDurationLabel?: string;
+  reason?: string;
+  actor: UserProfile;
+}): Promise<void> {
+  const ref = doc(db, 'userModeration', params.targetUid);
+  const frozenUntilMs =
+    params.status === 'frozen'
+      ? Date.now() + Math.max(1, Math.round((params.freezeHours || 24) * 3600_000))
+      : 0;
+
+  try {
+    const snap = await getDoc(ref);
+    const batch = writeBatch(db);
+    const baseFields: Record<string, unknown> = {
+      displayName: params.targetName.slice(0, 120),
+      status: params.status,
+      frozenUntilMs,
+      updatedBy: params.actor.uid,
+      updatedByName: params.actor.displayName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.freezeDurationLabel !== undefined) {
+      baseFields.freezeDurationLabel = params.freezeDurationLabel.slice(0, 80);
+    }
+    if (params.reason !== undefined) {
+      baseFields.reason = params.reason.trim().slice(0, 500);
+    }
+
+    if (snap.exists()) {
+      batch.update(ref, baseFields);
+    } else {
+      batch.set(ref, {
+        uid: params.targetUid,
+        ...baseFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    if (params.targetUid !== params.actor.uid) {
+      const notifId = makeId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientUid: params.targetUid,
+        senderUid: params.actor.uid,
+        senderName: params.actor.displayName.slice(0, 120),
+        type: 'admin_moderation',
+        title:
+          params.status === 'blocked'
+            ? 'Account Blocked by Admin Panel'
+            : params.status === 'frozen'
+            ? `Account Frozen (${params.freezeDurationLabel || `${params.freezeHours || 24}h`})`
+            : 'Account Moderation Cleared (Unblocked)',
+        message:
+          params.reason?.trim() ||
+          (params.status === 'active'
+            ? 'Your account participation access has been restored.'
+            : 'Admin Panel updated your participation status.'),
+        level: 'global',
+        scopeId: 'global',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `userModeration/${params.targetUid}`);
+  }
+}
+
+export async function setGroupBlockStatus(params: {
+  groupId: string;
+  groupType: 'jurisdiction' | 'entity';
+  level: GovernanceLevel;
+  name: string;
+  blocked: boolean;
+  reason?: string;
+  actor: UserProfile;
+}): Promise<void> {
+  const ref = doc(db, 'blockedGroups', params.groupId);
+  try {
+    const snap = await getDoc(ref);
+    const payload: Record<string, unknown> = {
+      level: params.level,
+      name: params.name.slice(0, 140),
+      blocked: params.blocked,
+      updatedBy: params.actor.uid,
+      updatedByName: params.actor.displayName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.reason !== undefined) {
+      payload.reason = params.reason.trim().slice(0, 500);
+    }
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        id: params.groupId,
+        groupType: params.groupType,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `blockedGroups/${params.groupId}`);
+  }
+}
+
+export async function saveAliradaPaymentConfig(params: {
+  refCode: string;
+  pointsAmount: number;
+  previewToken: string;
+  actor: UserProfile;
+}): Promise<void> {
+  const ref = doc(db, 'platformSettings', 'alirada');
+  try {
+    const snap = await getDoc(ref);
+    const baseFields = {
+      refCode: params.refCode.trim().slice(0, 64),
+      pointsAmount: Math.max(1, Math.min(100000, Number(params.pointsAmount) || 60)),
+      previewToken: params.previewToken.trim().slice(0, 4000),
+      updatedBy: params.actor.uid,
+      updatedByName: params.actor.displayName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, baseFields);
+    } else {
+      await setDoc(ref, {
+        id: 'alirada',
+        ...baseFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'platformSettings/alirada');
+  }
+}
+
+export async function submitAdminLeadForGlobalCourt(params: {
+  user: UserProfile;
+  candidateId?: string;
+}): Promise<void> {
+  const ref = doc(db, 'adminLeadApprovals', params.user.uid);
+  try {
+    const snap = await getDoc(ref);
+    const payload: Record<string, unknown> = {
+      displayName: params.user.displayName.slice(0, 120),
+      globalCourtStatus: 'pending',
+      updatedAt: serverTimestamp(),
+    };
+    if (params.user.photoURL) payload.photoURL = params.user.photoURL.slice(0, 1000);
+    if (params.user.universalId) payload.universalId = params.user.universalId.slice(0, 32);
+    if (params.candidateId) payload.candidateId = params.candidateId.slice(0, 260);
+
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        uid: params.user.uid,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `adminLeadApprovals/${params.user.uid}`);
+  }
+}
+
+export async function delegateAdminTasks(params: {
+  targetUser: UserProfile;
+  tasks: AdminDelegateTask[];
+  actor: UserProfile;
+  approveImmediately?: boolean;
+}): Promise<void> {
+  const ref = doc(db, 'adminDelegates', params.targetUser.uid);
+  const cleanTasks: AdminDelegateTask[] =
+    params.tasks.length > 0 ? params.tasks.slice(0, 4) : ['moderate_users'];
+  const status: GlobalCourtApprovalStatus = params.approveImmediately ? 'approved' : 'pending';
+
+  try {
+    const snap = await getDoc(ref);
+    const payload: Record<string, unknown> = {
+      displayName: params.targetUser.displayName.slice(0, 120),
+      delegatedBy: params.actor.uid,
+      delegatedByName: params.actor.displayName.slice(0, 120),
+      tasks: cleanTasks,
+      globalCourtStatus: status,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.targetUser.photoURL) payload.photoURL = params.targetUser.photoURL.slice(0, 1000);
+    if (params.targetUser.universalId) {
+      payload.universalId = params.targetUser.universalId.slice(0, 32);
+    }
+    if (params.approveImmediately) {
+      payload.reviewedByUid = params.actor.uid;
+      payload.reviewedByName = params.actor.displayName.slice(0, 120);
+    }
+
+    const batch = writeBatch(db);
+    if (snap.exists()) {
+      batch.update(ref, payload);
+    } else {
+      batch.set(ref, {
+        uid: params.targetUser.uid,
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    const notifId = makeId('notif');
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      recipientUid: params.targetUser.uid,
+      senderUid: params.actor.uid,
+      senderName: params.actor.displayName.slice(0, 120),
+      type: 'global_court_review',
+      title: params.approveImmediately
+        ? 'Appointed & Approved as Admin Delegate'
+        : 'Delegated Admin Tasks (Awaiting Global Court Approval)',
+      message: `${params.actor.displayName} delegated Admin tasks (${cleanTasks.join(', ')}) to you.`,
+      level: 'global',
+      scopeId: 'global',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `adminDelegates/${params.targetUser.uid}`);
+  }
+}
+
+export async function reviewAdminLeadByGlobalCourt(params: {
+  targetUser: Pick<UserProfile, 'uid' | 'displayName' | 'photoURL' | 'universalId'>;
+  candidateId?: string;
+  decision: 'approved' | 'rejected';
+  note?: string;
+  reviewer: UserProfile;
+  delegatesToReject?: AdminDelegateRecord[];
+}): Promise<void> {
+  const leadRef = doc(db, 'adminLeadApprovals', params.targetUser.uid);
+  try {
+    const snap = await getDoc(leadRef);
+    const batch = writeBatch(db);
+    const fields: Record<string, unknown> = {
+      displayName: params.targetUser.displayName.slice(0, 120),
+      globalCourtStatus: params.decision,
+      reviewedByUid: params.reviewer.uid,
+      reviewedByName: params.reviewer.displayName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.targetUser.photoURL) fields.photoURL = params.targetUser.photoURL.slice(0, 1000);
+    if (params.targetUser.universalId) {
+      fields.universalId = params.targetUser.universalId.slice(0, 32);
+    }
+    if (params.candidateId) fields.candidateId = params.candidateId.slice(0, 260);
+    if (params.note !== undefined) fields.reviewNote = params.note.trim().slice(0, 500);
+
+    if (snap.exists()) {
+      batch.update(leadRef, fields);
+    } else {
+      batch.set(leadRef, {
+        uid: params.targetUser.uid,
+        ...fields,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    if (params.decision === 'rejected' && params.delegatesToReject && params.delegatesToReject.length > 0) {
+      for (const del of params.delegatesToReject) {
+        if (del.globalCourtStatus !== 'rejected') {
+          batch.update(doc(db, 'adminDelegates', del.uid), {
+            globalCourtStatus: 'rejected',
+            reviewedByUid: params.reviewer.uid,
+            reviewedByName: params.reviewer.displayName.slice(0, 120),
+            reviewNote: params.note?.trim() || 'Rejected alongside Admin Panel Leader by Global Court.',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    }
+
+    const notifId = makeId('notif');
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      recipientUid: params.targetUser.uid,
+      senderUid: params.reviewer.uid,
+      senderName: params.reviewer.displayName.slice(0, 120),
+      type: 'global_court_review',
+      title: `Global Court ${params.decision === 'approved' ? 'Approved' : 'Rejected'} Admin Panel Lead`,
+      message:
+        params.decision === 'approved'
+          ? `${params.reviewer.displayName} (Global Court Member) approved your Admin Panel Leadership.`
+          : `${params.reviewer.displayName} (Global Court Member) rejected your Admin Panel Leadership and delegates.`,
+      level: 'global',
+      scopeId: 'global',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `adminLeadApprovals/${params.targetUser.uid}`);
+  }
+}
+
+export async function reviewAdminDelegateByGlobalCourt(params: {
+  delegate: AdminDelegateRecord;
+  decision: 'approved' | 'rejected';
+  note?: string;
+  reviewer: UserProfile;
+}): Promise<void> {
+  const ref = doc(db, 'adminDelegates', params.delegate.uid);
+  try {
+    const batch = writeBatch(db);
+    batch.update(ref, {
+      globalCourtStatus: params.decision,
+      reviewedByUid: params.reviewer.uid,
+      reviewedByName: params.reviewer.displayName.slice(0, 120),
+      ...(params.note !== undefined ? { reviewNote: params.note.trim().slice(0, 500) } : {}),
+      updatedAt: serverTimestamp(),
+    });
+
+    const notifId = makeId('notif');
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      recipientUid: params.delegate.uid,
+      senderUid: params.reviewer.uid,
+      senderName: params.reviewer.displayName.slice(0, 120),
+      type: 'global_court_review',
+      title: `Global Court ${params.decision === 'approved' ? 'Approved' : 'Rejected'} Admin Delegation`,
+      message: `${params.reviewer.displayName} (Global Court Member) ${params.decision} your delegated Admin Panel tasks.`,
+      level: 'global',
+      scopeId: 'global',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `adminDelegates/${params.delegate.uid}`);
+  }
+}
+
+export async function syncGlobalCourtSeat(params: {
+  user: UserProfile;
+  level: 'global' | 'national';
+  scopeId: string;
+  scopeName: string;
+  candidateId: string;
+  voteId: string;
+}): Promise<void> {
+  const ref = doc(db, 'globalCourtSeats', params.user.uid);
+  try {
+    const snap = await getDoc(ref);
+    const fields: Omit<GlobalCourtSeatRecord, 'uid' | 'createdAt' | 'updatedAt'> = {
+      displayName: params.user.displayName.slice(0, 120),
+      level: params.level,
+      scopeId: params.scopeId.slice(0, 128),
+      scopeName: params.scopeName.slice(0, 120),
+      candidateId: params.candidateId.slice(0, 260),
+      voteId: params.voteId.slice(0, 300),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        ...fields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid: params.user.uid,
+        ...fields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-blocking if election proof is pending
+  }
 }

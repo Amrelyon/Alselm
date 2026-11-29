@@ -23,6 +23,7 @@ import {
   LevelSubTab,
   VoteRecord,
 } from '../types/governance';
+import { useUserProfileModal } from './UserProfileContext';
 
 export type MapPinFilterKey =
   | 'all'
@@ -154,6 +155,7 @@ interface WorldGovernanceMapProps {
   candidates?: Candidate[];
   votes?: VoteRecord[];
   currentUserUid?: string | null;
+  blockedGroupIds?: Set<string>;
   onEnterCourt: (level: GovernanceLevel, scopeId: string, scopeName: string, tab?: LevelSubTab) => void;
   onEnterEntity: (entity: CivicEntity) => void;
   onCreateEntityClick: () => void;
@@ -181,6 +183,7 @@ function GovernanceMarkerPin({
   onClose: () => void;
 }) {
   const [markerRef, marker] = useAdvancedMarkerRef();
+  const { openUserProfile } = useUserProfileModal();
   const isCourt = node.kind === 'court';
   const isTerritory = node.kind === 'territory';
   const pinStyle = getMapPinStyle(node.kind, node.department);
@@ -241,7 +244,22 @@ function GovernanceMarkerPin({
             {node.leaderName && (
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">
                 <Crown className="w-3 h-3 shrink-0" />
-                <span>Elected Leader: {node.leaderName}</span>
+                {node.leaderUid ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openUserProfile(node.leaderUid!, {
+                        uid: node.leaderUid!,
+                        displayName: node.leaderName,
+                      })
+                    }
+                    className="hover:underline text-left font-semibold cursor-pointer bg-transparent border-0 p-0"
+                  >
+                    Elected Leader: {node.leaderName}
+                  </button>
+                ) : (
+                  <span>Elected Leader: {node.leaderName}</span>
+                )}
               </div>
             )}
             <p className="text-xs text-stone-600 leading-relaxed line-clamp-3">
@@ -279,6 +297,7 @@ export function WorldGovernanceMap({
   candidates = [],
   votes = [],
   currentUserUid,
+  blockedGroupIds,
   onEnterCourt,
   onEnterEntity,
   onCreateEntityClick,
@@ -369,18 +388,20 @@ export function WorldGovernanceMap({
 
   const effectiveJurisdictions = useMemo(
     () =>
-      jurisdictions.map((j) => {
-        const resolved = resolvedBoundsMap[j.id];
-        if (!resolved) return j;
-        return {
-          ...j,
-          lat: resolved.lat,
-          lng: resolved.lng,
-          bounds: resolved.bounds,
-          placeId: resolved.placeId || j.placeId,
-        };
-      }),
-    [jurisdictions, resolvedBoundsMap]
+      jurisdictions
+        .filter((j) => !blockedGroupIds?.has(j.id))
+        .map((j) => {
+          const resolved = resolvedBoundsMap[j.id];
+          if (!resolved) return j;
+          return {
+            ...j,
+            lat: resolved.lat,
+            lng: resolved.lng,
+            bounds: resolved.bounds,
+            placeId: resolved.placeId || j.placeId,
+          };
+        }),
+    [jurisdictions, resolvedBoundsMap, blockedGroupIds]
   );
 
   // Determine current elected leader per (level, scopeId) from paid candidates + votes (>= 1 vote)
@@ -486,21 +507,23 @@ export function WorldGovernanceMap({
 
   const entityNodes: MapMarkerNode[] = useMemo(
     () =>
-      entities.map((e) => ({
-        id: `ent_${e.id}`,
-        kind: 'entity',
-        title: e.name,
-        subtitle: `${e.level.charAt(0).toUpperCase() + e.level.slice(1)} Entity · ${e.department}`,
-        level: e.level,
-        scopeId: e.scopeId,
-        scopeName: e.scopeName,
-        department: e.department,
-        description: e.description || `${e.department} department entity in ${e.scopeName}.`,
-        lat: e.lat,
-        lng: e.lng,
-        entityId: e.id,
-      })),
-    [entities]
+      entities
+        .filter((e) => !blockedGroupIds?.has(e.id) && !blockedGroupIds?.has(e.scopeId))
+        .map((e) => ({
+          id: `ent_${e.id}`,
+          kind: 'entity',
+          title: e.name,
+          subtitle: `${e.level.charAt(0).toUpperCase() + e.level.slice(1)} Entity · ${e.department}`,
+          level: e.level,
+          scopeId: e.scopeId,
+          scopeName: e.scopeName,
+          department: e.department,
+          description: e.description || `${e.department} department entity in ${e.scopeName}.`,
+          lat: e.lat,
+          lng: e.lng,
+          entityId: e.id,
+        })),
+    [entities, blockedGroupIds]
   );
 
   const countByLegendId = useMemo(() => {

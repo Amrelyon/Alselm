@@ -20,6 +20,8 @@ interface CreateEntityModalProps {
   defaultScopeId?: string;
   currentUser: UserProfile | null;
   jurisdictions: Jurisdiction[];
+  blockedGroupIds?: Set<string>;
+  isUserRestricted?: boolean;
   onCreated: (entity: CivicEntity) => void;
 }
 
@@ -30,6 +32,8 @@ export function CreateEntityModal({
   defaultScopeId,
   currentUser,
   jurisdictions,
+  blockedGroupIds,
+  isUserRestricted = false,
   onCreated,
 }: CreateEntityModalProps) {
   const [level, setLevel] = useState<GovernanceLevel>(defaultLevel);
@@ -58,8 +62,16 @@ export function CreateEntityModal({
       setError('Please sign in with Google to create and pin an entity.');
       return;
     }
+    if (isUserRestricted) {
+      setError('Your account is currently blocked or frozen by the Admin Panel.');
+      return;
+    }
     if (!name.trim() || !resolvedScope) {
       setError('Enter an entity name and select its jurisdiction.');
+      return;
+    }
+    if (blockedGroupIds?.has(resolvedScope.id)) {
+      setError(`"${resolvedScope.name}" is currently blocked by the Admin Panel.`);
       return;
     }
     setSubmitting(true);

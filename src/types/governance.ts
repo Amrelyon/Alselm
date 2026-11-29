@@ -53,6 +53,7 @@ export interface UserProfile {
   districtName?: string;
   familyId?: string;
   familyName?: string;
+  lastActiveMs?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -115,7 +116,7 @@ export interface EntityMembership {
 
 export interface Candidate {
   id: string;
-  targetType: 'level_leader' | 'entity_leader';
+  targetType: 'level_leader' | 'entity_leader' | 'admin_lead';
   level: GovernanceLevel;
   scopeId: string;
   entityId?: string;
@@ -214,7 +215,18 @@ export interface NotificationItem {
   recipientUid: string;
   senderUid: string;
   senderName: string;
-  type: 'court_tag' | 'command_tag' | 'report_tag' | 'entity_invite' | 'reply';
+  type:
+    | 'court_tag'
+    | 'command_tag'
+    | 'report_tag'
+    | 'entity_invite'
+    | 'reply'
+    | 'family_join_request'
+    | 'family_join_approved'
+    | 'family_removal_vote'
+    | 'family_member_removed'
+    | 'admin_moderation'
+    | 'global_court_review';
   title: string;
   message: string;
   level: GovernanceLevel;
@@ -223,6 +235,154 @@ export interface NotificationItem {
   entityId?: string;
   read: boolean;
   createdAt?: unknown;
+}
+
+export type ModerationReportReason =
+  | 'harassment'
+  | 'spam'
+  | 'fraud'
+  | 'impersonation'
+  | 'policy_violation'
+  | 'other';
+
+export interface UserReport {
+  id: string;
+  targetType: 'user' | 'group' | 'entity' | 'proposal';
+  targetId: string;
+  targetUid?: string;
+  targetName: string;
+  reason: ModerationReportReason;
+  details: string;
+  reporterUid: string;
+  reporterName: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  resolutionNote?: string;
+  reviewedBy?: string;
+  reviewedByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface UserModerationRecord {
+  uid: string;
+  displayName: string;
+  status: 'active' | 'frozen' | 'blocked';
+  frozenUntilMs: number;
+  freezeDurationLabel?: string;
+  reason?: string;
+  updatedBy: string;
+  updatedByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BlockedGroupRecord {
+  id: string;
+  groupType: 'jurisdiction' | 'entity';
+  level: GovernanceLevel;
+  name: string;
+  blocked: boolean;
+  reason?: string;
+  updatedBy: string;
+  updatedByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PlatformPaymentConfig {
+  id: 'alirada';
+  refCode: string;
+  pointsAmount: number;
+  previewToken: string;
+  updatedBy: string;
+  updatedByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AdminDelegateTask =
+  | 'moderate_users'
+  | 'moderate_groups'
+  | 'manage_payments'
+  | 'all_admin';
+
+export type GlobalCourtApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AdminDelegateRecord {
+  uid: string;
+  displayName: string;
+  photoURL?: string;
+  universalId?: string;
+  delegatedBy: string;
+  delegatedByName: string;
+  tasks: AdminDelegateTask[];
+  globalCourtStatus: GlobalCourtApprovalStatus;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AdminLeadApprovalRecord {
+  uid: string;
+  displayName: string;
+  photoURL?: string;
+  universalId?: string;
+  candidateId?: string;
+  globalCourtStatus: GlobalCourtApprovalStatus;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GlobalCourtSeatRecord {
+  uid: string;
+  displayName: string;
+  level: 'global' | 'national';
+  scopeId: string;
+  scopeName: string;
+  candidateId: string;
+  voteId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FamilyJoinRequest {
+  id: string;
+  familyId: string;
+  familyName: string;
+  applicantUid: string;
+  applicantName: string;
+  applicantPhoto?: string;
+  applicantUniversalId?: string;
+  approvals: string[];
+  rejections: string[];
+  status: 'pending' | 'approved' | 'completed' | 'rejected';
+  totalMembersAtAction?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FamilyRemovalRequest {
+  id: string;
+  familyId: string;
+  familyName: string;
+  targetUid: string;
+  targetName: string;
+  targetPhoto?: string;
+  targetUniversalId?: string;
+  initiatedByUid: string;
+  initiatedByName: string;
+  reason?: string;
+  approvals: string[];
+  rejections: string[];
+  status: 'pending' | 'removed' | 'rejected';
+  activeMembersAtAction?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface LevelSpec {

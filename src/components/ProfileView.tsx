@@ -1,26 +1,49 @@
 import { useEffect, useState } from 'react';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
-import { Check, Compass, Copy, Fingerprint, Globe2, LogOut, MapPin, Receipt, Save, Shield, User } from 'lucide-react';
+import { Check, CheckCircle2, Compass, Copy, Fingerprint, Globe2, Lock, LogOut, MapPin, Receipt, Save, Shield, User, UserMinus, Users, XCircle } from 'lucide-react';
 import { fallbackBoundsForLevel, isPointInBounds, normalizeBoundsLiteral } from '../lib/geoUtils';
 import {
+  completeApprovedFamilyJoin,
   createJurisdiction,
+  ensureSeededFamilyDoc,
+  getFamilyMemberBreakdown,
+  getMemberActivityStatus,
   repairJurisdictionTerritory,
+  requestJoinFamily,
+  requestRemoveFamilyMember,
   updateUserProfile,
+  voteFamilyJoinRequest,
+  voteFamilyRemovalRequest,
 } from '../lib/governanceService';
 import { generateUniversalId } from '../lib/universalId';
-import { GeoBounds, Jurisdiction, PaymentRecord, UserProfile } from '../types/governance';
+import {
+  FamilyJoinRequest,
+  FamilyRemovalRequest,
+  GeoBounds,
+  Jurisdiction,
+  PaymentRecord,
+  PlatformPaymentConfig,
+  UserModerationRecord,
+  UserProfile,
+} from '../types/governance';
 import {
   HierarchySelectionResult,
   JurisdictionMapPicker,
   PickerMode,
   SelectedPlaceResult,
 } from './JurisdictionMapPicker';
+import { UserBadge } from './UserProfileContext';
 
 interface ProfileViewProps {
   userProfile: UserProfile | null;
   userEmail?: string | null;
+  allUsers: UserProfile[];
   jurisdictions: Jurisdiction[];
   payments: PaymentRecord[];
+  familyJoinRequests: FamilyJoinRequest[];
+  familyRemovalRequests: FamilyRemovalRequest[];
+  userModerations: UserModerationRecord[];
+  aliradaConfig: PlatformPaymentConfig;
   onSignIn: () => void;
   onSignOut: () => void;
 }
@@ -28,8 +51,13 @@ interface ProfileViewProps {
 export function ProfileView({
   userProfile,
   userEmail,
+  allUsers,
   jurisdictions,
   payments,
+  familyJoinRequests,
+  familyRemovalRequests,
+  userModerations,
+  aliradaConfig,
   onSignIn,
   onSignOut,
 }: ProfileViewProps) {
@@ -186,6 +214,46 @@ export function ProfileView({
     return { jurisdiction: created, createdNew: true };
   };
 
+  const [familyBusy, setFamilyBusy] = useState(false);
+
+  const selectedFamilyObj = jurisdictions.find((f) => f.level === 'family' && f.id === familyId);
+  const targetFamilyBreakdown = selectedFamilyObj
+    ? getFamilyMemberBreakdown(selectedFamilyObj.id, allUsers, userModerations, userProfile.uid)
+    : { allMembers: [], activeMembers: [], inactiveMembers: [], votingPool: [], majorityThreshold: 0 };
+  const existingTargetFamilyMembers = targetFamilyBreakdown.allMembers;
+  const targetFamilyJoinReq = selectedFamilyObj
+    ? familyJoinRequests.find(
+        (r) => r.familyId === selectedFamilyObj.id && r.applicantUid === userProfile.uid
+      )
+    : undefined;
+  const requiresMajorityForSelectedFamily = Boolean(
+    selectedFamilyObj &&
+      selectedFamilyObj.id !== userProfile.familyId &&
+      selectedFamilyObj.createdBy !== userProfile.uid &&
+      existingTargetFamilyMembers.length > 0 &&
+      targetFamilyJoinReq?.status !== 'approved'
+  );
+
+  const myFamilyObj = userProfile.familyId
+    ? jurisdictions.find((f) => f.level === 'family' && f.id === userProfile.familyId)
+    : undefined;
+  const myFamilyBreakdown = userProfile.familyId
+    ? getFamilyMemberBreakdown(userProfile.familyId, allUsers, userModerations)
+    : { allMembers: [], activeMembers: [], inactiveMembers: [], votingPool: [], majorityThreshold: 0 };
+  const myActivityStatus = getMemberActivityStatus(userProfile, userModerations);
+  const myFamilyPendingRequests = userProfile.familyId
+    ? familyJoinRequests.filter(
+        (r) => r.familyId === userProfile.familyId && r.status === 'pending'
+      )
+    : [];
+  const myFamilyRemovalRequests = userProfile.familyId
+    ? familyRemovalRequests.filter(
+        (r) => r.familyId === userProfile.familyId && r.status === 'pending'
+      )
+    : [];
+  const myFamilyMembersCount = Math.max(1, myFamilyBreakdown.votingPool.length);
+  const myFamilyMajorityThreshold = Math.floor(myFamilyMembersCount / 2) + 1;
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
@@ -197,6 +265,26 @@ export function ProfileView({
       const dObj = jurisdictions.find((d) => d.level === 'district' && d.id === districtId);
       const fObj = jurisdictions.find((f) => f.level === 'family' && f.id === familyId);
 
+      let nextFamilyId = userProfile.familyId || '';
+      let nextFamilyName = userProfile.familyName || '';
+      let heldFamilyNotice: string | null = null;
+
+      if (!fObj) {
+        nextFamilyId = '';
+        nextFamilyName = '';
+      } else if (!requiresMajorityForSelectedFamily) {
+        if (fObj.createdBy === 'system' && existingTargetFamilyMembers.length === 0) {
+          await ensureSeededFamilyDoc(fObj, userProfile.uid);
+        }
+        nextFamilyId = fObj.id;
+        nextFamilyName = fObj.name;
+        if (targetFamilyJoinReq?.status === 'approved') {
+          await completeApprovedFamilyJoin(targetFamilyJoinReq, userProfile);
+        }
+      } else {
+        heldFamilyNotice = `Saved your other profile details. Joining "${fObj.name}" requires majority approval from its active members (${targetFamilyBreakdown.majorityThreshold} of ${targetFamilyBreakdown.votingPool.length} active · ${targetFamilyBreakdown.inactiveMembers.length} inactive) — click "Request to Join Family" below.`;
+      }
+
       await updateUserProfile(userProfile.uid, {
         displayName: displayName || userProfile.displayName,
         photoURL,
@@ -207,11 +295,11 @@ export function ProfileView({
         cityName: ciObj?.name || '',
         districtId: dObj?.id || '',
         districtName: dObj?.name || '',
-        familyId: fObj?.id || '',
-        familyName: fObj?.name || '',
+        familyId: nextFamilyId,
+        familyName: nextFamilyName,
       });
       setSavedNotice(true);
-      setMapNotice(null);
+      setMapNotice(heldFamilyNotice);
       setTimeout(() => setSavedNotice(false), 3000);
     } finally {
       setSaving(false);
@@ -736,6 +824,101 @@ export function ProfileView({
             />
           )}
 
+          {selectedFamilyObj && requiresMajorityForSelectedFamily && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>Family Group Active-Member Majority Required — {selectedFamilyObj.name}</span>
+                </div>
+                <span className="font-mono text-[11px] text-stone-500 dark:text-stone-400">
+                  Need {targetFamilyBreakdown.majorityThreshold} / {targetFamilyBreakdown.votingPool.length}{' '}
+                  {targetFamilyBreakdown.activeMembers.length > 0 ? 'active members' : 'members'} (
+                  {targetFamilyBreakdown.activeMembers.length} active ·{' '}
+                  {targetFamilyBreakdown.inactiveMembers.length} inactive)
+                </span>
+              </div>
+              <p className="text-xs text-stone-600 dark:text-stone-300">
+                Once a Family group is created, new citizens can only join after most of its <strong>active</strong> group members accept their request.
+              </p>
+
+              {/* Show active vs inactive members in selected target Family */}
+              <div className="flex flex-wrap gap-2">
+                {existingTargetFamilyMembers.map((member) => {
+                  const status = getMemberActivityStatus(member, userModerations);
+                  return (
+                    <div
+                      key={member.uid}
+                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#0B0D12] text-xs"
+                    >
+                      <UserBadge
+                        uid={member.uid}
+                        displayName={member.displayName}
+                        photoURL={member.photoURL}
+                        size="xs"
+                      />
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                          status.active
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-stone-500 dark:text-stone-400'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            status.active ? 'bg-emerald-500' : 'bg-stone-400'
+                          }`}
+                        />
+                        {status.statusLabel} ({status.detail})
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {targetFamilyJoinReq?.status === 'pending' ? (
+                <div className="text-xs font-medium text-[#9A740B] dark:text-[#D4AF37]">
+                  Join request pending: {targetFamilyJoinReq.approvals.length} accept ·{' '}
+                  {targetFamilyJoinReq.rejections.length} reject (threshold:{' '}
+                  {targetFamilyBreakdown.majorityThreshold} of {targetFamilyBreakdown.votingPool.length}{' '}
+                  {targetFamilyBreakdown.activeMembers.length > 0 ? 'active members' : 'members'})
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {targetFamilyJoinReq?.status === 'rejected' && (
+                    <span className="text-xs text-red-600 dark:text-red-400">
+                      Your previous request was declined by majority vote. You can request again.
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={familyBusy}
+                    onClick={async () => {
+                      setFamilyBusy(true);
+                      try {
+                        await requestJoinFamily({
+                          family: selectedFamilyObj,
+                          applicant: userProfile,
+                          existingFamilyMembers: existingTargetFamilyMembers,
+                          activeFamilyMembersCount: targetFamilyBreakdown.votingPool.length,
+                        });
+                        setMapNotice(
+                          `Join request sent to ${selectedFamilyObj.name} (${targetFamilyBreakdown.activeMembers.length} active · ${targetFamilyBreakdown.inactiveMembers.length} inactive).`
+                        );
+                      } finally {
+                        setFamilyBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    {familyBusy ? 'Sending Request...' : 'Request to Join Family'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {mapNotice && (
             <div className="rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3.5 py-2.5 text-xs text-[#8A6708] dark:text-[#F4E7C1]">
               {mapNotice}
@@ -759,6 +942,268 @@ export function ProfileView({
         </div>
       </form>
 
+      {/* Current Family Members (Active vs Inactive) & Removal Votes */}
+      {userProfile.familyId && myFamilyObj && (
+        <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#D4AF37]" />
+              <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+                {userProfile.familyName || myFamilyObj.name} — Member Activity &amp; Removal Governance
+              </h3>
+            </div>
+            <div className="text-xs font-mono text-stone-500 dark:text-stone-400">
+              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                {myFamilyBreakdown.activeMembers.length} Active
+              </span>{' '}
+              ·{' '}
+              <span>{myFamilyBreakdown.inactiveMembers.length} Inactive</span> · Majority:{' '}
+              {myFamilyMajorityThreshold}/{myFamilyMembersCount} active
+            </div>
+          </div>
+
+          <p className="text-xs text-stone-500 dark:text-stone-400">
+            Citizens with recent platform activity (within 7 days, not blocked/frozen) count as <strong>Active</strong>. Most active members can accept new joiners or remove any member.
+          </p>
+
+          <div className="divide-y divide-stone-200 dark:divide-stone-800">
+            {myFamilyBreakdown.allMembers.map((member) => {
+              const status = getMemberActivityStatus(member, userModerations);
+              const pendingRemoval = myFamilyRemovalRequests.find((r) => r.targetUid === member.uid);
+              const votedRemove = pendingRemoval?.approvals.includes(userProfile.uid);
+              const votedKeep = pendingRemoval?.rejections.includes(userProfile.uid);
+              const activeVoterUids = myFamilyBreakdown.activeMembers.map((m) => m.uid);
+              const removalPoolCount = Math.max(1, activeVoterUids.length);
+              const removalThreshold = Math.floor(removalPoolCount / 2) + 1;
+
+              return (
+                <div
+                  key={member.uid}
+                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <UserBadge
+                        uid={member.uid}
+                        displayName={member.displayName}
+                        photoURL={member.photoURL}
+                        subtitle={member.universalId || generateUniversalId(member.uid)}
+                        size="md"
+                      />
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                          status.active
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-stone-300 dark:border-stone-700 bg-stone-100 dark:bg-stone-800/70 text-stone-600 dark:text-stone-300'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            status.active ? 'bg-emerald-500' : 'bg-stone-400'
+                          }`}
+                        />
+                        {status.statusLabel} · {status.detail}
+                      </span>
+                    </div>
+                    {pendingRemoval && (
+                      <div className="text-xs text-amber-700 dark:text-amber-300">
+                        Removal motion open by {pendingRemoval.initiatedByName}:{' '}
+                        {pendingRemoval.approvals.length}/{removalThreshold} active votes to remove ·{' '}
+                        {pendingRemoval.rejections.length} keep
+                      </div>
+                    )}
+                  </div>
+
+                  {member.uid !== userProfile.uid && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {pendingRemoval ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={familyBusy || !myActivityStatus.active}
+                            onClick={async () => {
+                              setFamilyBusy(true);
+                              try {
+                                await voteFamilyRemovalRequest({
+                                  request: pendingRemoval,
+                                  voter: userProfile,
+                                  approveRemoval: true,
+                                  activeFamilyMemberUids: activeVoterUids,
+                                });
+                              } finally {
+                                setFamilyBusy(false);
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                              votedRemove
+                                ? 'bg-red-600 text-white'
+                                : 'border border-red-500/40 text-red-700 dark:text-red-300 hover:bg-red-500/10'
+                            }`}
+                          >
+                            <UserMinus className="w-3.5 h-3.5" />
+                            {votedRemove ? 'Voted Remove' : 'Vote Remove'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={familyBusy || !myActivityStatus.active}
+                            onClick={async () => {
+                              setFamilyBusy(true);
+                              try {
+                                await voteFamilyRemovalRequest({
+                                  request: pendingRemoval,
+                                  voter: userProfile,
+                                  approveRemoval: false,
+                                  activeFamilyMemberUids: activeVoterUids,
+                                });
+                              } finally {
+                                setFamilyBusy(false);
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                              votedKeep
+                                ? 'bg-emerald-600 text-white'
+                                : 'border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {votedKeep ? 'Voted Keep' : 'Keep'}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={familyBusy || !myActivityStatus.active}
+                          onClick={async () => {
+                            setFamilyBusy(true);
+                            try {
+                              await requestRemoveFamilyMember({
+                                family: myFamilyObj,
+                                targetMember: member,
+                                actor: userProfile,
+                                activeFamilyMemberUids: activeVoterUids,
+                              });
+                            } finally {
+                              setFamilyBusy(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-500/40 text-red-700 dark:text-red-300 hover:bg-red-500/10 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <UserMinus className="w-3.5 h-3.5" />
+                          Propose Removal
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Pending Family Join Requests (for current active Family members to vote) */}
+      {userProfile.familyId && myFamilyPendingRequests.length > 0 && (
+        <div className="rounded-xl border border-[#D4AF37]/40 bg-white dark:bg-[#131720] p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#D4AF37]" />
+              <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+                Pending Join Requests for {userProfile.familyName || 'Your Family'}
+              </h3>
+            </div>
+            <span className="text-xs font-mono text-stone-500 dark:text-stone-400">
+              Active majority threshold: {myFamilyMajorityThreshold} / {myFamilyMembersCount} active
+            </span>
+          </div>
+
+          <div className="divide-y divide-stone-200 dark:divide-stone-800">
+            {myFamilyPendingRequests.map((req) => {
+              const iApproved = req.approvals.includes(userProfile.uid);
+              const iRejected = req.rejections.includes(userProfile.uid);
+              const applicantProfile = allUsers.find((u) => u.uid === req.applicantUid);
+              const activeVoterUids = myFamilyBreakdown.activeMembers.map((m) => m.uid);
+              return (
+                <div
+                  key={req.id}
+                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1">
+                    <UserBadge
+                      uid={req.applicantUid}
+                      displayName={applicantProfile?.displayName || req.applicantName}
+                      photoURL={applicantProfile?.photoURL || req.applicantPhoto}
+                      subtitle={
+                        req.applicantUniversalId || generateUniversalId(req.applicantUid)
+                      }
+                      size="md"
+                    />
+                    <div className="text-xs text-stone-500 dark:text-stone-400">
+                      Active approvals: {req.approvals.length} · Rejections: {req.rejections.length} (Need{' '}
+                      {myFamilyMajorityThreshold} of {myFamilyMembersCount}{' '}
+                      {myFamilyBreakdown.activeMembers.length > 0 ? 'active members' : 'members'})
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={familyBusy || !myActivityStatus.active}
+                      onClick={async () => {
+                        setFamilyBusy(true);
+                        try {
+                          await voteFamilyJoinRequest({
+                            request: req,
+                            voter: userProfile,
+                            accept: true,
+                            activeFamilyMemberUids: activeVoterUids,
+                            fallbackMembersCount: myFamilyBreakdown.allMembers.length,
+                          });
+                        } finally {
+                          setFamilyBusy(false);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                        iApproved
+                          ? 'bg-emerald-600 text-white'
+                          : 'border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {iApproved ? 'Accepted' : 'Accept'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={familyBusy || !myActivityStatus.active}
+                      onClick={async () => {
+                        setFamilyBusy(true);
+                        try {
+                          await voteFamilyJoinRequest({
+                            request: req,
+                            voter: userProfile,
+                            accept: false,
+                            activeFamilyMemberUids: activeVoterUids,
+                            fallbackMembersCount: myFamilyBreakdown.allMembers.length,
+                          });
+                        } finally {
+                          setFamilyBusy(false);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                        iRejected
+                          ? 'bg-red-600 text-white'
+                          : 'border border-red-500/40 text-red-700 dark:text-red-300 hover:bg-red-500/10'
+                      }`}
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      {iRejected ? 'Rejected' : 'Reject'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Payment Receipts (Alirada C2P) */}
       <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-4">
         <div className="flex items-center gap-2">
@@ -769,7 +1214,7 @@ export function ProfileView({
         </div>
         {payments.length === 0 ? (
           <p className="text-xs text-stone-500 dark:text-stone-400">
-            No payments recorded yet. Run as a leader candidate (60 pts via Alirada) to see your verified receipts here.
+            No payments recorded yet. Run as a leader candidate ({aliradaConfig.pointsAmount} pts via Alirada) to see your verified receipts here.
           </p>
         ) : (
           <div className="divide-y divide-stone-200 dark:divide-stone-800">

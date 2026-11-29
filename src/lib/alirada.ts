@@ -69,7 +69,16 @@ function ensureAliradaSdkLoaded(): Promise<void> {
   });
 }
 
-export async function payCandidacyViaAlirada(note?: string): Promise<{
+export interface AliradaRuntimeConfig {
+  refCode: string;
+  pointsAmount: number;
+  previewToken: string;
+}
+
+export async function payCandidacyViaAlirada(
+  note?: string,
+  config?: Partial<AliradaRuntimeConfig>
+): Promise<{
   receipt: AliradaC2PReceipt;
   externalOrderId: string;
 }> {
@@ -78,10 +87,13 @@ export async function payCandidacyViaAlirada(note?: string): Promise<{
     throw new Error('Alirada C2P payment widget is unavailable.');
   }
 
+  const refCode = (config?.refCode || ALIRADA_CANDIDACY_CONFIG.refCode).trim();
+  const previewToken = (config?.previewToken || ALIRADA_CANDIDACY_CONFIG.previewToken).trim();
+
   const externalOrderId = `EXT-ORD-${Date.now()}`;
   const receipt = await window.AliradaC2P.pay({
-    refCode: ALIRADA_CANDIDACY_CONFIG.refCode,
-    previewToken: ALIRADA_CANDIDACY_CONFIG.previewToken,
+    refCode,
+    previewToken,
     quantity: 1,
     externalOrderId,
     note: note || 'Checkout from external service',

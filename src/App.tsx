@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Bell,
   BookOpen,
@@ -13,11 +13,14 @@ import {
   Map as MapIcon,
   MapPin,
   Moon,
+  Shield,
+  ShieldAlert,
   Sun,
   User as UserIcon,
   Users,
   X,
 } from 'lucide-react';
+import { AdminPanelView } from './components/AdminPanelView';
 import { BrandMark } from './components/BrandMark';
 import { CreateEntityModal } from './components/CreateEntityModal';
 import { EntityWorkspace } from './components/EntityWorkspace';
@@ -26,7 +29,9 @@ import { LevelGovernanceView } from './components/LevelGovernanceView';
 import { ParticipationDirector } from './components/ParticipationDirector';
 import { PlatformGuideView } from './components/PlatformGuideView';
 import { ProfileView } from './components/ProfileView';
+import { UserProfileModalProvider } from './components/UserProfileContext';
 import { WorldGovernanceMap } from './components/WorldGovernanceMap';
+import { ALIRADA_CANDIDACY_CONFIG } from './lib/alirada';
 import {
   auth,
   db,
@@ -35,13 +40,26 @@ import {
   signInWithGoogle,
   signOutUser,
 } from './lib/firebase';
-import { ensureUserProfile, markNotificationRead } from './lib/governanceService';
+import {
+  completeApprovedFamilyJoin,
+  ensureUserProfile,
+  isUserModerationActive,
+  markNotificationRead,
+  syncGlobalCourtSeat,
+  touchUserActivity,
+} from './lib/governanceService';
 import { generateUniversalId } from './lib/universalId';
 import {
+  AdminDelegateRecord,
+  AdminLeadApprovalRecord,
+  BlockedGroupRecord,
   Candidate,
   CivicEntity,
   EntityMembership,
+  FamilyJoinRequest,
+  FamilyRemovalRequest,
   ForceMember,
+  GlobalCourtSeatRecord,
   GovernanceLevel,
   Jurisdiction,
   LEVEL_ORDER,
@@ -49,10 +67,13 @@ import {
   LevelSubTab,
   NotificationItem,
   PaymentRecord,
+  PlatformPaymentConfig,
   Proposal,
   SEED_ENTITIES,
   SEED_JURISDICTIONS,
+  UserModerationRecord,
   UserProfile,
+  UserReport,
   VoteRecord,
 } from './types/governance';
 
@@ -64,6 +85,7 @@ type ActiveRoute =
   | { view: 'guide' }
   | { view: 'profile' }
   | { view: 'notifications' }
+  | { view: 'admin' }
   | { view: 'level'; level: GovernanceLevel; scopeId: string; scopeName: string; tab: LevelSubTab }
   | { view: 'entity'; entityId: string };
 
@@ -93,6 +115,16 @@ export default function App() {
   const [forceMembers, setForceMembers] = useState<ForceMember[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [familyJoinRequests, setFamilyJoinRequests] = useState<FamilyJoinRequest[]>([]);
+  const [familyRemovalRequests, setFamilyRemovalRequests] = useState<FamilyRemovalRequest[]>([]);
+  const [userReports, setUserReports] = useState<UserReport[]>([]);
+  const [userModerations, setUserModerations] = useState<UserModerationRecord[]>([]);
+  const [blockedGroups, setBlockedGroups] = useState<BlockedGroupRecord[]>([]);
+  const [platformAliradaConfig, setPlatformAliradaConfig] =
+    useState<PlatformPaymentConfig | null>(null);
+  const [adminDelegates, setAdminDelegates] = useState<AdminDelegateRecord[]>([]);
+  const [adminLeadApprovals, setAdminLeadApprovals] = useState<AdminLeadApprovalRecord[]>([]);
+  const [globalCourtSeats, setGlobalCourtSeats] = useState<GlobalCourtSeatRecord[]>([]);
 
   const [route, setRoute] = useState<ActiveRoute>({ view: 'map' });
   const [createEntityOpen, setCreateEntityOpen] = useState(false);
@@ -135,6 +167,23 @@ export default function App() {
     });
     return () => unsub();
   }, []);
+
+  // Periodic activity heartbeat while signed in & visible
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified) return;
+    const uid = firebaseUser.uid;
+    const ping = () => {
+      if (document.visibilityState === 'visible') {
+        void touchUserActivity(uid);
+      }
+    };
+    const timer = window.setInterval(ping, 3 * 60_000);
+    document.addEventListener('visibilitychange', ping);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', ping);
+    };
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified]);
 
   // Public governance streams (scoped to match Firestore security rule constraints)
   useEffect(() => {
@@ -210,15 +259,63 @@ export default function App() {
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'familyJoinRequests'),
+          where('status', 'in', ['pending', 'approved', 'completed', 'rejected'])
+        ),
+        (snap) => setFamilyJoinRequests(snap.docs.map((d) => d.data() as FamilyJoinRequest)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'familyJoinRequests')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'familyRemovalRequests'),
+          where('status', 'in', ['pending', 'removed', 'rejected'])
+        ),
+        (snap) => setFamilyRemovalRequests(snap.docs.map((d) => d.data() as FamilyRemovalRequest)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'familyRemovalRequests')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'blockedGroups'), where('groupType', 'in', ['jurisdiction', 'entity'])),
+        (snap) => setBlockedGroups(snap.docs.map((d) => d.data() as BlockedGroupRecord)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'blockedGroups')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'platformSettings', 'alirada'),
+        (snap) => {
+          if (snap.exists()) {
+            setPlatformAliradaConfig(snap.data() as PlatformPaymentConfig);
+          }
+        },
+        () => {
+          // Ignore if doc hasn't been initialized yet; fallback config stays active
+        }
+      )
+    );
+
     return () => unsubs.forEach((u) => u());
   }, []);
 
-  // Authenticated streams (users directory, owner payments, recipient notifications)
+  // Authenticated streams (users directory, owner payments, recipient notifications, moderation & admin)
   useEffect(() => {
     if (!authReady || !firebaseUser) {
       setAllUsers([]);
       setPayments([]);
       setNotifications([]);
+      setUserModerations([]);
+      setAdminDelegates([]);
+      setAdminLeadApprovals([]);
+      setGlobalCourtSeats([]);
       return;
     }
 
@@ -253,8 +350,92 @@ export default function App() {
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'userModeration'), where('status', 'in', ['active', 'frozen', 'blocked'])),
+        (snap) => setUserModerations(snap.docs.map((d) => d.data() as UserModerationRecord)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'userModeration')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'adminDelegates'),
+          where('globalCourtStatus', 'in', ['pending', 'approved', 'rejected'])
+        ),
+        (snap) => setAdminDelegates(snap.docs.map((d) => d.data() as AdminDelegateRecord)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'adminDelegates')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'adminLeadApprovals'),
+          where('globalCourtStatus', 'in', ['pending', 'approved', 'rejected'])
+        ),
+        (snap) => setAdminLeadApprovals(snap.docs.map((d) => d.data() as AdminLeadApprovalRecord)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'adminLeadApprovals')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'globalCourtSeats'), where('level', 'in', ['global', 'national'])),
+        (snap) => setGlobalCourtSeats(snap.docs.map((d) => d.data() as GlobalCourtSeatRecord)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'globalCourtSeats')
+      )
+    );
+
     return () => unsubs.forEach((u) => u());
   }, [authReady, firebaseUser]);
+
+  // Role-aware listener for userReports (moderators/Global Court view full queue; citizens view own reports)
+  const isBootstrapOwner = Boolean(
+    firebaseUser?.emailVerified && firebaseUser.email === 'amrelyon@gmail.com'
+  );
+  const myFirestoreSeat = firebaseUser
+    ? globalCourtSeats.find((s) => s.uid === firebaseUser.uid)
+    : undefined;
+  const myApprovedAdminLead = firebaseUser
+    ? adminLeadApprovals.find(
+        (a) => a.uid === firebaseUser.uid && a.globalCourtStatus === 'approved'
+      )
+    : undefined;
+  const myApprovedModDelegate = firebaseUser
+    ? adminDelegates.find(
+        (d) =>
+          d.uid === firebaseUser.uid &&
+          d.globalCourtStatus === 'approved' &&
+          (d.tasks.includes('all_admin') ||
+            d.tasks.includes('moderate_users') ||
+            d.tasks.includes('moderate_groups'))
+      )
+    : undefined;
+  const canQueryAllReports = Boolean(
+    firebaseUser?.emailVerified &&
+      (isBootstrapOwner || myFirestoreSeat || myApprovedAdminLead || myApprovedModDelegate)
+  );
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser) {
+      setUserReports([]);
+      return;
+    }
+
+    const reportsQuery = canQueryAllReports
+      ? query(collection(db, 'userReports'), where('status', 'in', ['open', 'resolved', 'dismissed']))
+      : query(collection(db, 'userReports'), where('reporterUid', '==', firebaseUser.uid));
+
+    const unsub = onSnapshot(
+      reportsQuery,
+      (snap) => setUserReports(snap.docs.map((d) => d.data() as UserReport)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'userReports')
+    );
+
+    return () => unsub();
+  }, [authReady, firebaseUser, canQueryAllReports]);
 
   // Merge seed jurisdictions & entities with Firestore docs cleanly
   const jurisdictionsMap: Record<string, Jurisdiction> = {};
@@ -267,7 +448,138 @@ export default function App() {
   for (const e of dbEntities) entitiesMap[e.id] = e;
   const entities = Object.values(entitiesMap);
 
+  const aliradaConfig: PlatformPaymentConfig = platformAliradaConfig || {
+    id: 'alirada',
+    refCode: ALIRADA_CANDIDACY_CONFIG.refCode,
+    pointsAmount: ALIRADA_CANDIDACY_CONFIG.pointsAmount,
+    previewToken: ALIRADA_CANDIDACY_CONFIG.previewToken,
+    updatedBy: 'system',
+  };
+
+  const blockedGroupIds = new Set(blockedGroups.filter((b) => b.blocked).map((b) => b.id));
+
+  // Derive Global Court Members (Elected National & Global Leaders + synced seats + bootstrap owner)
+  const globalCourtMemberUids = new Set<string>();
+  for (const s of globalCourtSeats) {
+    globalCourtMemberUids.add(s.uid);
+  }
+  if (isBootstrapOwner && firebaseUser) {
+    globalCourtMemberUids.add(firebaseUser.uid);
+  }
+
+  let myGlobalCourtProof: {
+    level: 'global' | 'national';
+    scopeId: string;
+    scopeName: string;
+    candidateId: string;
+    voteId: string;
+  } | null = null;
+
+  const globalAndNationalScopes: Array<{
+    level: 'global' | 'national';
+    scopeId: string;
+    scopeName: string;
+  }> = [
+    { level: 'global', scopeId: 'global', scopeName: 'Global Commons' },
+    ...jurisdictions
+      .filter((j) => j.level === 'national')
+      .map((j) => ({ level: 'national' as const, scopeId: j.id, scopeName: j.name })),
+  ];
+
+  for (const scope of globalAndNationalScopes) {
+    const scopeCands = candidates.filter(
+      (c) =>
+        c.targetType === 'level_leader' &&
+        c.level === scope.level &&
+        c.scopeId === scope.scopeId
+    );
+    const scopeVotes = votes.filter(
+      (v) => v.targetKey === `elec_${scope.level}_${scope.scopeId}`
+    );
+    let topCand: Candidate | undefined;
+    let topCount = 0;
+    for (const c of scopeCands) {
+      const cnt = scopeVotes.filter((v) => v.choice === c.uid).length;
+      if (cnt > topCount) {
+        topCount = cnt;
+        topCand = c;
+      }
+    }
+    if (topCand && topCount > 0) {
+      globalCourtMemberUids.add(topCand.uid);
+      if (firebaseUser && topCand.uid === firebaseUser.uid && !myGlobalCourtProof) {
+        const proofVote = scopeVotes.find((v) => v.choice === topCand!.uid);
+        if (proofVote) {
+          myGlobalCourtProof = {
+            level: scope.level,
+            scopeId: scope.scopeId,
+            scopeName: scope.scopeName,
+            candidateId: topCand.id,
+            voteId: proofVote.id,
+          };
+        }
+      }
+    }
+  }
+
+  const isGlobalCourtMember = Boolean(
+    isBootstrapOwner || (firebaseUser && globalCourtMemberUids.has(firebaseUser.uid))
+  );
+
+  // Auto-sync Global Court Seat when an elected National/Global Leader is signed in
+  useEffect(() => {
+    if (
+      !authReady ||
+      !firebaseUser?.emailVerified ||
+      !userProfile ||
+      !myGlobalCourtProof ||
+      myFirestoreSeat?.candidateId === myGlobalCourtProof.candidateId
+    ) {
+      return;
+    }
+    void syncGlobalCourtSeat({
+      user: userProfile,
+      ...myGlobalCourtProof,
+    });
+  }, [
+    authReady,
+    firebaseUser?.emailVerified,
+    userProfile?.uid,
+    myGlobalCourtProof?.candidateId,
+    myFirestoreSeat?.candidateId,
+  ]);
+
+  // Auto-complete approved Family join requests once applicant signs in or loads
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified || !userProfile) return;
+    const approvedReq = familyJoinRequests.find(
+      (r) => r.applicantUid === userProfile.uid && r.status === 'approved'
+    );
+    if (approvedReq) {
+      void completeApprovedFamilyJoin(approvedReq, userProfile);
+    }
+  }, [authReady, firebaseUser?.emailVerified, userProfile?.uid, familyJoinRequests]);
+
+  // Elected Admin Panel Leader UID
+  const adminCandidates = candidates.filter((c) => c.targetType === 'admin_lead');
+  const adminVotes = votes.filter((v) => v.targetKey === 'elec_admin_panel');
+  let electedAdminLeadUid: string | null = null;
+  let topAdminCount = 0;
+  for (const c of adminCandidates) {
+    const cnt = adminVotes.filter((v) => v.choice === c.uid).length;
+    if (cnt > topAdminCount) {
+      topAdminCount = cnt;
+      electedAdminLeadUid = c.uid;
+    }
+  }
+
+  const myModerationRecord = userProfile
+    ? userModerations.find((m) => m.uid === userProfile.uid)
+    : undefined;
+  const myModerationState = isUserModerationActive(myModerationRecord);
+
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
+  const openReportCount = userReports.filter((r) => r.status === 'open').length;
 
   const getDefaultScopeForLevel = (level: GovernanceLevel): { scopeId: string; scopeName: string } => {
     if (level === 'global') return { scopeId: 'global', scopeName: 'Global Commons' };
@@ -323,9 +635,19 @@ export default function App() {
 
   return (
     <APIProvider apiKey={MAPS_API_KEY} libraries={['marker', 'places', 'geocoding']} language="en" region="US">
-      <div className="min-h-[100dvh] flex flex-col md:flex-row overflow-x-clip bg-[#FAF9F5] dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100">
-        {/* Desktop Sidebar */}
-        <aside className="hidden md:flex md:w-64 lg:w-72 md:flex-col md:fixed md:inset-y-0 border-r border-stone-200 dark:border-stone-800/90 bg-white dark:bg-[#10131B] z-30">
+      <UserProfileModalProvider
+        allUsers={allUsers}
+        currentUser={userProfile}
+        userModerations={userModerations}
+        globalCourtMemberUids={globalCourtMemberUids}
+        adminLeadApprovals={adminLeadApprovals}
+        adminDelegates={adminDelegates}
+        electedAdminLeadUid={electedAdminLeadUid}
+        onNavigateProfile={() => setRoute({ view: 'profile' })}
+      >
+        <div className="min-h-[100dvh] flex flex-col md:flex-row overflow-x-clip bg-[#FAF9F5] dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100">
+          {/* Desktop Sidebar */}
+          <aside className="hidden md:flex md:w-64 lg:w-72 md:flex-col md:fixed md:inset-y-0 border-r border-stone-200 dark:border-stone-800/90 bg-white dark:bg-[#10131B] z-30">
           <div className="p-5 border-b border-stone-200 dark:border-stone-800/90 flex items-center justify-between">
             <button
               type="button"
@@ -420,6 +742,26 @@ export default function App() {
               >
                 <BookOpen className="w-4 h-4 shrink-0" />
                 <span className="truncate">Platform Guide</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRoute({ view: 'admin' })}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                  route.view === 'admin'
+                    ? 'bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
+                    : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <Shield className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Admin Panel</span>
+                </span>
+                {openReportCount > 0 && (
+                  <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                    {openReportCount}
+                  </span>
+                )}
               </button>
             </nav>
 
@@ -563,6 +905,26 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  setRoute({ view: 'admin' });
+                  setMobileMenuOpen(null);
+                }}
+                aria-label="Admin Panel"
+                className={`relative min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                  route.view === 'admin'
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
+                    : 'border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+                }`}
+              >
+                <Shield className="w-4 h-4" />
+                {openReportCount > 0 && (
+                  <span className="absolute -top-1 -right-1 px-1 rounded bg-amber-600 text-white font-mono text-[10px] font-bold">
+                    {openReportCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setRoute({ view: 'notifications' });
                   setMobileMenuOpen(null);
                 }}
@@ -620,6 +982,7 @@ export default function App() {
                 {route.view === 'guide' && 'Platform Guide — How Alselm Works'}
                 {route.view === 'profile' && 'Citizen Profile & Four Lower Belongings'}
                 {route.view === 'notifications' && 'Tagged Dialogs & Court Notifications'}
+                {route.view === 'admin' && 'Admin Panel & Global Court Highest Authority'}
                 {route.view === 'level' && `${LEVEL_SPECS[route.level].label} · ${route.scopeName}`}
                 {route.view === 'entity' && (activeEntity ? `${activeEntity.name} (${activeEntity.department})` : 'Entity Workspace')}
               </span>
@@ -649,6 +1012,21 @@ export default function App() {
             </div>
           </header>
 
+          {/* Active User Moderation Notice */}
+          {myModerationState.restricted && (
+            <div className="bg-red-500/10 border-b border-red-500/30 text-red-700 dark:text-red-300 px-4 py-2.5 text-xs flex items-center justify-center gap-2 text-center">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>
+                {myModerationState.kind === 'blocked'
+                  ? 'Your account is currently blocked by the Admin Panel.'
+                  : `Your account is frozen until ${new Date(
+                      myModerationState.untilMs || 0
+                    ).toLocaleString()}.`}
+                {myModerationState.reason ? ` Reason: ${myModerationState.reason}` : ''}
+              </span>
+            </div>
+          )}
+
           {/* Viewport Body */}
           <main className="flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8">
             {route.view === 'map' && (
@@ -672,6 +1050,7 @@ export default function App() {
                   entities={entities}
                   candidates={candidates}
                   votes={votes}
+                  blockedGroupIds={blockedGroupIds}
                   currentUserUid={userProfile?.uid || null}
                   onEnterCourt={(lvl, sId, sName, tab) => navigateToLevel(lvl, tab || 'court', sId, sName)}
                   onEnterEntity={(ent) => setRoute({ view: 'entity', entityId: ent.id })}
@@ -687,6 +1066,8 @@ export default function App() {
                 jurisdictions={jurisdictions}
                 entities={entities}
                 entityMembers={entityMembers}
+                blockedGroupIds={blockedGroupIds}
+                isUserRestricted={myModerationState.restricted}
                 onSignIn={handleSignIn}
                 onSubmitted={(prop) => {
                   if (prop.entityId) {
@@ -713,10 +1094,38 @@ export default function App() {
               <ProfileView
                 userProfile={userProfile}
                 userEmail={firebaseUser?.email}
+                allUsers={allUsers}
                 jurisdictions={jurisdictions}
                 payments={payments}
+                familyJoinRequests={familyJoinRequests}
+                familyRemovalRequests={familyRemovalRequests}
+                userModerations={userModerations}
+                aliradaConfig={aliradaConfig}
                 onSignIn={handleSignIn}
                 onSignOut={() => signOutUser()}
+              />
+            )}
+
+            {route.view === 'admin' && (
+              <AdminPanelView
+                currentUser={userProfile}
+                userEmail={firebaseUser?.email}
+                allUsers={allUsers}
+                jurisdictions={jurisdictions}
+                entities={entities}
+                candidates={candidates}
+                votes={votes}
+                reports={userReports}
+                userModerations={userModerations}
+                blockedGroups={blockedGroups}
+                aliradaConfig={aliradaConfig}
+                adminDelegates={adminDelegates}
+                adminLeadApprovals={adminLeadApprovals}
+                globalCourtMemberUids={globalCourtMemberUids}
+                isGlobalCourtMember={isGlobalCourtMember}
+                myGlobalCourtProof={myGlobalCourtProof}
+                hasSyncedGlobalCourtSeat={Boolean(myFirestoreSeat)}
+                onSignIn={handleSignIn}
               />
             )}
 
@@ -763,7 +1172,18 @@ export default function App() {
                           type="button"
                           onClick={async () => {
                             if (!n.read) await markNotificationRead(n.id);
-                            if (n.entityId) {
+                            if (n.type === 'admin_moderation' || n.type === 'global_court_review') {
+                              setRoute({ view: 'admin' });
+                            } else if (n.type === 'family_member_removed') {
+                              setRoute({ view: 'profile' });
+                            } else if (
+                              n.type === 'family_join_request' ||
+                              n.type === 'family_join_approved' ||
+                              n.type === 'family_removal_vote'
+                            ) {
+                              const j = jurisdictions.find((item) => item.id === n.scopeId);
+                              navigateToLevel('family', 'members', n.scopeId, j?.name || 'Family');
+                            } else if (n.entityId) {
                               setRoute({ view: 'entity', entityId: n.entityId });
                             } else {
                               const j = jurisdictions.find((item) => item.id === n.scopeId);
@@ -800,6 +1220,12 @@ export default function App() {
                 votes={votes}
                 proposals={proposals}
                 forceMembers={forceMembers}
+                aliradaConfig={aliradaConfig}
+                familyJoinRequests={familyJoinRequests}
+                familyRemovalRequests={familyRemovalRequests}
+                userModerations={userModerations}
+                blockedGroupIds={blockedGroupIds}
+                isUserRestricted={myModerationState.restricted}
                 onEnterEntity={(ent) => setRoute({ view: 'entity', entityId: ent.id })}
                 onOpenCreateEntity={() => setCreateEntityOpen(true)}
                 onSignIn={handleSignIn}
@@ -808,6 +1234,7 @@ export default function App() {
 
             {route.view === 'guide' && (
               <PlatformGuideView
+                aliradaPoints={aliradaConfig.pointsAmount}
                 onNavigateMap={() => setRoute({ view: 'map' })}
                 onNavigateProfile={() => setRoute({ view: 'profile' })}
                 onNavigateDirector={() => setRoute({ view: 'director' })}
@@ -824,6 +1251,7 @@ export default function App() {
                 candidates={candidates}
                 votes={votes}
                 proposals={proposals}
+                isBlockedGroup={blockedGroupIds.has(activeEntity.id)}
                 onBack={() =>
                   navigateToLevel(
                     activeEntity.level,
@@ -970,6 +1398,20 @@ export default function App() {
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoute({ view: 'admin' });
+                      setMobileMenuOpen(null);
+                    }}
+                    className="flex items-center justify-between px-3.5 py-2.5 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-sm font-semibold text-[#9A740B] dark:text-[#D4AF37] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Shield className="w-4 h-4" />
+                      <span>Admin Panel &amp; Global Court</span>
+                    </span>
+                    <span className="font-mono text-xs">Oversight</span>
+                  </button>
                 </div>
               ) : (
                 <GoogleTranslator />
@@ -986,9 +1428,12 @@ export default function App() {
           defaultScopeId={route.view === 'level' ? route.scopeId : 'global'}
           currentUser={userProfile}
           jurisdictions={jurisdictions}
+          blockedGroupIds={blockedGroupIds}
+          isUserRestricted={myModerationState.restricted}
           onCreated={(ent) => setRoute({ view: 'entity', entityId: ent.id })}
         />
-      </div>
+        </div>
+      </UserProfileModalProvider>
     </APIProvider>
   );
 }

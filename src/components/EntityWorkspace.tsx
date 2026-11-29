@@ -34,6 +34,7 @@ import {
 } from '../types/governance';
 import { ProposalCard } from './ProposalCard';
 import { LinkifiedText, StepGuideBuilder, StepGuideViewer } from './StepGuide';
+import { UserBadge } from './UserProfileContext';
 
 interface EntityWorkspaceProps {
   entity: CivicEntity;
@@ -45,6 +46,7 @@ interface EntityWorkspaceProps {
   proposals: Proposal[];
   onBack: () => void;
   onSignIn: () => void;
+  isBlockedGroup?: boolean;
 }
 
 export function EntityWorkspace({
@@ -57,6 +59,7 @@ export function EntityWorkspace({
   proposals,
   onBack,
   onSignIn,
+  isBlockedGroup = false,
 }: EntityWorkspaceProps) {
   const [inviteUid, setInviteUid] = useState('');
   const [threadTitle, setThreadTitle] = useState('');
@@ -226,11 +229,26 @@ export function EntityWorkspace({
           <div className="space-y-2 text-right">
             <div className="text-xs text-stone-500 dark:text-stone-400">Elected Entity Leader (Department Seat)</div>
             <div className="inline-flex items-center gap-2 text-sm font-semibold text-[#9A740B] dark:text-[#D4AF37]">
-              <Crown className="w-4 h-4" />
-              <span>{electedLeaderUser?.displayName || 'Creator / Pending Election'}</span>
+              <Crown className="w-4 h-4 shrink-0" />
+              {computedLeaderUid && electedLeaderUser ? (
+                <UserBadge
+                  uid={computedLeaderUid}
+                  displayName={electedLeaderUser.displayName}
+                  photoURL={electedLeaderUser.photoURL}
+                  size="xs"
+                />
+              ) : (
+                <span>Creator / Pending Election</span>
+              )}
             </div>
           </div>
         </div>
+
+        {isBlockedGroup && (
+          <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300">
+            This entity has been blocked by Platform Administration. New posts, joins, and votes are paused.
+          </div>
+        )}
 
         {/* Join / Invite Bar */}
         <div className="pt-4 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-3">
@@ -275,6 +293,30 @@ export function EntityWorkspace({
           )}
         </div>
 
+        {/* Approved Members Roster (Clickable Citizen Profiles) */}
+        {approvedMembers.length > 0 && (
+          <div className="pt-3 border-t border-stone-200 dark:border-stone-800 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+              Entity Members (Click Avatar or Name for Profile)
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {approvedMembers.map((m) => (
+                <div
+                  key={m.id}
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12]"
+                >
+                  <UserBadge
+                    uid={m.uid}
+                    displayName={m.displayName}
+                    photoURL={m.photoURL}
+                    size="xs"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Invite & Pending Approvals */}
         {canManageRequests && (
           <div className="pt-4 border-t border-stone-200 dark:border-stone-800 grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -297,7 +339,7 @@ export function EntityWorkspace({
                 </select>
                 <button
                   type="button"
-                  disabled={!inviteUid || !currentUser}
+                  disabled={!inviteUid || !currentUser || isBlockedGroup}
                   onClick={async () => {
                     const target = invitableUsers.find((u) => u.uid === inviteUid);
                     if (!target || !currentUser) return;
@@ -319,8 +361,13 @@ export function EntityWorkspace({
                 <div className="space-y-1.5">
                   {pendingRequests.map((req) => (
                     <div key={req.id} className="flex items-center justify-between text-xs bg-stone-50 dark:bg-[#0B0D12] px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800">
-                      <span>{req.displayName}</span>
-                      <div className="flex gap-2">
+                      <UserBadge
+                        uid={req.uid}
+                        displayName={req.displayName}
+                        photoURL={req.photoURL}
+                        size="xs"
+                      />
+                      <div className="flex gap-2 shrink-0">
                         <button
                           type="button"
                           onClick={() => updateEntityMembershipStatus(req, 'approved')}
@@ -377,10 +424,13 @@ export function EntityWorkspace({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-sm text-stone-900 dark:text-stone-100">
-                      {cand.displayName}
-                    </span>
-                    <span className="font-mono text-xs tabular-nums text-[#9A740B] dark:text-[#D4AF37]">
+                    <UserBadge
+                      uid={cand.uid}
+                      displayName={cand.displayName}
+                      photoURL={cand.photoURL}
+                      size="sm"
+                    />
+                    <span className="font-mono text-xs tabular-nums text-[#9A740B] dark:text-[#D4AF37] shrink-0">
                       {count} {count === 1 ? 'vote' : 'votes'}
                     </span>
                   </div>

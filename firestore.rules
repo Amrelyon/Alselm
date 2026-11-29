@@ -74,6 +74,61 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/votes/$(data.leaderVoteId)).data.choice == request.auth.uid;
     }
 
+    function isGlobalCourtMemberProof(candId, voteId) {
+      return isValidId(candId) && isValidId(voteId)
+        && exists(/databases/$(database)/documents/candidates/$(candId))
+        && exists(/databases/$(database)/documents/votes/$(voteId))
+        && get(/databases/$(database)/documents/candidates/$(candId)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/candidates/$(candId)).data.targetType == 'level_leader'
+        && get(/databases/$(database)/documents/candidates/$(candId)).data.level in ['global', 'national']
+        && get(/databases/$(database)/documents/votes/$(voteId)).data.targetKey == ('elec_' + get(/databases/$(database)/documents/candidates/$(candId)).data.level + '_' + get(/databases/$(database)/documents/candidates/$(candId)).data.scopeId)
+        && get(/databases/$(database)/documents/votes/$(voteId)).data.choice == request.auth.uid;
+    }
+
+    function isGlobalCourtMember() {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/globalCourtSeats/$(request.auth.uid))
+        && isGlobalCourtMemberProof(
+          get(/databases/$(database)/documents/globalCourtSeats/$(request.auth.uid)).data.candidateId,
+          get(/databases/$(database)/documents/globalCourtSeats/$(request.auth.uid)).data.voteId
+        )
+      );
+    }
+
+    function isApprovedAdminLead() {
+      return exists(/databases/$(database)/documents/adminLeadApprovals/$(request.auth.uid))
+        && get(/databases/$(database)/documents/adminLeadApprovals/$(request.auth.uid)).data.globalCourtStatus == 'approved';
+    }
+
+    function isApprovedDelegate(requiredTask) {
+      return exists(/databases/$(database)/documents/adminDelegates/$(request.auth.uid))
+        && get(/databases/$(database)/documents/adminDelegates/$(request.auth.uid)).data.globalCourtStatus == 'approved'
+        && ('all_admin' in get(/databases/$(database)/documents/adminDelegates/$(request.auth.uid)).data.tasks
+          || requiredTask in get(/databases/$(database)/documents/adminDelegates/$(request.auth.uid)).data.tasks);
+    }
+
+    function isNotBlockedOrFrozen() {
+      return !exists(/databases/$(database)/documents/userModeration/$(request.auth.uid))
+        || (
+          get(/databases/$(database)/documents/userModeration/$(request.auth.uid)).data.status != 'blocked'
+          && !(
+            get(/databases/$(database)/documents/userModeration/$(request.auth.uid)).data.status == 'frozen'
+            && get(/databases/$(database)/documents/userModeration/$(request.auth.uid)).data.frozenUntilMs > request.time.toMillis()
+          )
+        );
+    }
+
+    function isGroupNotBlocked(groupId) {
+      return !exists(/databases/$(database)/documents/blockedGroups/$(groupId))
+        || get(/databases/$(database)/documents/blockedGroups/$(groupId)).data.blocked == false;
+    }
+
+    function expectedCandidacyAmount() {
+      return exists(/databases/$(database)/documents/platformSettings/alirada)
+        ? get(/databases/$(database)/documents/platformSettings/alirada).data.pointsAmount
+        : 60;
+    }
+
     // --- Validation Blueprints ---
 
     function isValidUserProfile(data) {
@@ -82,9 +137,9 @@ service cloud.firestore {
           'uid', 'universalId', 'displayName', 'photoURL', 'bio',
           'countryId', 'countryName', 'cityId', 'cityName',
           'districtId', 'districtName', 'familyId', 'familyName',
-          'createdAt', 'updatedAt'
+          'lastActiveMs', 'createdAt', 'updatedAt'
         ])
-        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.uid is string && isValidId(data.uid)
         && (!('universalId' in data) || (data.universalId is string && data.universalId.size() >= 6 && data.universalId.size() <= 32 && data.universalId.matches('^ALS-[A-Z0-9\\-]+$')))
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
@@ -97,6 +152,7 @@ service cloud.firestore {
         && (!('districtName' in data) || (data.districtName is string && data.districtName.size() <= 120))
         && (!('familyId' in data) || (data.familyId is string && data.familyId.size() <= 128))
         && (!('familyName' in data) || (data.familyName is string && data.familyName.size() <= 120))
+        && (!('lastActiveMs' in data) || (data.lastActiveMs is number && data.lastActiveMs >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -190,7 +246,7 @@ service cloud.firestore {
           'paymentProvider', 'paidYear', 'amountUsd', 'createdAt'
         ])
         && isValidId(data.id)
-        && data.targetType in ['level_leader', 'entity_leader']
+        && data.targetType in ['level_leader', 'entity_leader', 'admin_lead']
         && isValidLevel(data.level)
         && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
         && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
@@ -325,7 +381,7 @@ service cloud.firestore {
         && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
         && data.amountUsd is number && data.amountUsd >= 1 && data.amountUsd <= 1000000
         && data.currency == 'PTS'
-        && (data.purpose != 'candidacy_fee' || data.amountUsd == 60)
+        && (data.purpose != 'candidacy_fee' || data.amountUsd == expectedCandidacyAmount())
         && data.orderId is string && data.orderId.size() >= 2 && data.orderId.size() <= 128
         && (!('aliradaRefCode' in data) || (data.aliradaRefCode is string && data.aliradaRefCode.size() <= 64))
         && (!('aliradaOrderNumber' in data) || (data.aliradaOrderNumber is string && data.aliradaOrderNumber.size() <= 128))
@@ -348,7 +404,11 @@ service cloud.firestore {
         && isValidId(data.recipientUid)
         && data.senderUid is string && data.senderUid == request.auth.uid && isValidId(data.senderUid)
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
-        && data.type in ['court_tag', 'command_tag', 'report_tag', 'entity_invite', 'reply']
+        && data.type in [
+          'court_tag', 'command_tag', 'report_tag', 'entity_invite', 'reply',
+          'family_join_request', 'family_join_approved', 'family_removal_vote',
+          'family_member_removed', 'admin_moderation', 'global_court_review'
+        ]
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
         && isValidLevel(data.level)
@@ -357,6 +417,217 @@ service cloud.firestore {
         && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
         && data.read is bool
         && data.createdAt is timestamp;
+    }
+
+    function isValidFamilyJoinRequest(data) {
+      return data.keys().hasAll([
+          'id', 'familyId', 'familyName', 'applicantUid', 'applicantName',
+          'approvals', 'rejections', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'familyId', 'familyName', 'applicantUid', 'applicantName',
+          'applicantPhoto', 'applicantUniversalId', 'approvals', 'rejections',
+          'status', 'totalMembersAtAction', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.familyId)
+        && data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 120
+        && isValidId(data.applicantUid)
+        && data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 120
+        && (!('applicantPhoto' in data) || (data.applicantPhoto is string && data.applicantPhoto.size() <= 1000))
+        && (!('applicantUniversalId' in data) || (data.applicantUniversalId is string && data.applicantUniversalId.size() <= 32))
+        && data.approvals is list && data.approvals.size() <= 100
+        && (data.approvals.size() == 0 || data.approvals[0] is string)
+        && data.rejections is list && data.rejections.size() <= 100
+        && (data.rejections.size() == 0 || data.rejections[0] is string)
+        && data.status in ['pending', 'approved', 'completed', 'rejected']
+        && (!('totalMembersAtAction' in data) || (data.totalMembersAtAction is number && data.totalMembersAtAction >= 0 && data.totalMembersAtAction <= 10000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyRemovalRequest(data) {
+      return data.keys().hasAll([
+          'id', 'familyId', 'familyName', 'targetUid', 'targetName',
+          'initiatedByUid', 'initiatedByName', 'approvals', 'rejections',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'familyId', 'familyName', 'targetUid', 'targetName',
+          'targetPhoto', 'targetUniversalId', 'initiatedByUid', 'initiatedByName',
+          'reason', 'approvals', 'rejections', 'status',
+          'activeMembersAtAction', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.familyId)
+        && data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 120
+        && isValidId(data.targetUid)
+        && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 120
+        && (!('targetPhoto' in data) || (data.targetPhoto is string && data.targetPhoto.size() <= 1000))
+        && (!('targetUniversalId' in data) || (data.targetUniversalId is string && data.targetUniversalId.size() <= 32))
+        && isValidId(data.initiatedByUid)
+        && data.initiatedByName is string && data.initiatedByName.size() >= 1 && data.initiatedByName.size() <= 120
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && data.approvals is list && data.approvals.size() <= 100
+        && (data.approvals.size() == 0 || data.approvals[0] is string)
+        && data.rejections is list && data.rejections.size() <= 100
+        && (data.rejections.size() == 0 || data.rejections[0] is string)
+        && data.status in ['pending', 'removed', 'rejected']
+        && (!('activeMembersAtAction' in data) || (data.activeMembersAtAction is number && data.activeMembersAtAction >= 0 && data.activeMembersAtAction <= 10000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserReport(data) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'targetId', 'targetName', 'reason',
+          'details', 'reporterUid', 'reporterName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'targetId', 'targetUid', 'targetName', 'reason',
+          'details', 'reporterUid', 'reporterName', 'status', 'resolutionNote',
+          'reviewedBy', 'reviewedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.targetType in ['user', 'group', 'entity', 'proposal']
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 260
+        && (!('targetUid' in data) || (data.targetUid is string && data.targetUid.size() <= 128))
+        && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 200
+        && data.reason in ['harassment', 'spam', 'fraud', 'impersonation', 'policy_violation', 'other']
+        && data.details is string && data.details.size() >= 1 && data.details.size() <= 1500
+        && isValidId(data.reporterUid)
+        && data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 120
+        && data.status in ['open', 'resolved', 'dismissed']
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 500))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserModeration(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'status', 'frozenUntilMs',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'status', 'frozenUntilMs',
+          'freezeDurationLabel', 'reason', 'updatedBy', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.status in ['active', 'frozen', 'blocked']
+        && data.frozenUntilMs is number && data.frozenUntilMs >= 0
+        && (!('freezeDurationLabel' in data) || (data.freezeDurationLabel is string && data.freezeDurationLabel.size() <= 80))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBlockedGroup(data) {
+      return data.keys().hasAll([
+          'id', 'groupType', 'level', 'name', 'blocked',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'groupType', 'level', 'name', 'blocked', 'reason',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.groupType in ['jurisdiction', 'entity']
+        && isValidLevel(data.level)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.blocked is bool
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformPaymentConfig(data) {
+      return data.keys().hasAll(['id', 'refCode', 'pointsAmount', 'previewToken', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'refCode', 'pointsAmount', 'previewToken',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.id == 'alirada'
+        && data.refCode is string && data.refCode.size() >= 2 && data.refCode.size() <= 64
+        && data.pointsAmount is number && data.pointsAmount >= 1 && data.pointsAmount <= 100000
+        && data.previewToken is string && data.previewToken.size() >= 10 && data.previewToken.size() <= 4000
+        && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminDelegate(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'delegatedBy', 'delegatedByName',
+          'tasks', 'globalCourtStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'universalId',
+          'delegatedBy', 'delegatedByName', 'tasks', 'globalCourtStatus',
+          'reviewedByUid', 'reviewedByName', 'reviewNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() <= 32))
+        && isValidId(data.delegatedBy)
+        && data.delegatedByName is string && data.delegatedByName.size() >= 1 && data.delegatedByName.size() <= 120
+        && data.tasks is list && data.tasks.size() >= 1 && data.tasks.size() <= 4
+        && data.tasks[0] in ['moderate_users', 'moderate_groups', 'manage_payments', 'all_admin']
+        && data.globalCourtStatus in ['pending', 'approved', 'rejected']
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminLeadApproval(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'globalCourtStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'universalId', 'candidateId',
+          'globalCourtStatus', 'reviewedByUid', 'reviewedByName', 'reviewNote',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() <= 32))
+        && (!('candidateId' in data) || (data.candidateId is string && data.candidateId.size() <= 260))
+        && data.globalCourtStatus in ['pending', 'approved', 'rejected']
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalCourtSeat(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'level', 'scopeId', 'scopeName',
+          'candidateId', 'voteId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'level', 'scopeId', 'scopeName',
+          'candidateId', 'voteId', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.level in ['global', 'national']
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && isValidId(data.candidateId)
+        && isValidId(data.voteId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -371,20 +642,47 @@ service cloud.firestore {
         && incoming().uid == userId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(userId) && isVerified() && (isOwner(userId) || isAdmin())
+      allow update: if isValidId(userId) && isVerified()
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
         && (!('universalId' in existing()) || ('universalId' in incoming() && incoming().universalId == existing().universalId))
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'photoURL', 'bio',
-            'countryId', 'countryName', 'cityId', 'cityName',
-            'districtId', 'districtName', 'familyId', 'familyName',
-            'updatedAt'
-          ]) ||
-          (!('universalId' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['universalId', 'updatedAt']))
+          // Tier 1: Owner or Admin updating profile / activity / approved Family join
+          ((isOwner(userId) || isAdmin())
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'photoURL', 'bio',
+                'countryId', 'countryName', 'cityId', 'cityName',
+                'districtId', 'districtName', 'familyId', 'familyName',
+                'lastActiveMs', 'updatedAt'
+              ]) ||
+              (!('universalId' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['universalId', 'updatedAt'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveMs', 'updatedAt'])
+            )
+            && (
+              isAdmin() ||
+              !('familyId' in incoming()) ||
+              incoming().familyId == '' ||
+              ('familyId' in existing() && incoming().familyId == existing().familyId) ||
+              (exists(/databases/$(database)/documents/jurisdictions/$(incoming().familyId))
+                && get(/databases/$(database)/documents/jurisdictions/$(incoming().familyId)).data.createdBy == request.auth.uid) ||
+              (exists(/databases/$(database)/documents/familyJoinRequests/$(incoming().familyId + '_' + request.auth.uid))
+                && get(/databases/$(database)/documents/familyJoinRequests/$(incoming().familyId + '_' + request.auth.uid)).data.status == 'approved')
+            )) ||
+          // Tier 2: Atomic removal of a member by active Family majority vote
+          (isNotBlockedOrFrozen()
+            && 'familyId' in existing()
+            && existing().familyId is string
+            && existing().familyId != ''
+            && incoming().familyId == ''
+            && incoming().familyName == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly(['familyId', 'familyName', 'updatedAt'])
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId == existing().familyId
+            && existsAfter(/databases/$(database)/documents/familyRemovalRequests/$(existing().familyId + '_' + userId))
+            && getAfter(/databases/$(database)/documents/familyRemovalRequests/$(existing().familyId + '_' + userId)).data.status == 'removed')
         );
 
       // Private PII subcollection strictly owner-only
@@ -404,11 +702,104 @@ service cloud.firestore {
       }
     }
 
+    // Family Join Requests (majority active member acceptance required to join existing Family groups)
+    match /familyJoinRequests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if resource.data.status in ['pending', 'approved', 'completed', 'rejected'];
+      allow create: if isValidId(requestId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidFamilyJoinRequest(incoming())
+        && incoming().id == requestId
+        && requestId == (incoming().familyId + '_' + request.auth.uid)
+        && incoming().applicantUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().approvals.size() == 0
+        && incoming().rejections.size() == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidFamilyJoinRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().familyId == existing().familyId
+        && incoming().applicantUid == existing().applicantUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().applicantUid == request.auth.uid
+            && existing().status == 'approved'
+            && incoming().status == 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().applicantUid == request.auth.uid
+            && existing().status in ['rejected', 'completed']
+            && incoming().status == 'pending'
+            && incoming().approvals.size() == 0
+            && incoming().rejections.size() == 0
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvals', 'rejections', 'status', 'totalMembersAtAction',
+              'applicantName', 'applicantPhoto', 'applicantUniversalId', 'updatedAt'
+            ])) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId == existing().familyId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['approvals', 'rejections', 'status', 'totalMembersAtAction', 'updatedAt']))
+        );
+    }
+
+    // Family Removal Requests (majority active member vote can remove a Family member)
+    match /familyRemovalRequests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if resource.data.status in ['pending', 'removed', 'rejected'];
+      allow create: if isValidId(requestId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidFamilyRemovalRequest(incoming())
+        && incoming().id == requestId
+        && requestId == (incoming().familyId + '_' + incoming().targetUid)
+        && incoming().targetUid != request.auth.uid
+        && incoming().initiatedByUid == request.auth.uid
+        && incoming().approvals.size() == 1
+        && incoming().approvals[0] == request.auth.uid
+        && incoming().rejections.size() == 0
+        && incoming().status in ['pending', 'removed']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId == incoming().familyId
+        && exists(/databases/$(database)/documents/users/$(incoming().targetUid))
+        && get(/databases/$(database)/documents/users/$(incoming().targetUid)).data.familyId == incoming().familyId;
+      allow update: if isValidId(requestId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidFamilyRemovalRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().familyId == existing().familyId
+        && incoming().targetUid == existing().targetUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && request.auth.uid != existing().targetUid
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId == existing().familyId
+        && (
+          (existing().status == 'pending'
+            && incoming().initiatedByUid == existing().initiatedByUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvals', 'rejections', 'status', 'activeMembersAtAction', 'updatedAt'
+            ])) ||
+          (existing().status in ['removed', 'rejected']
+            && incoming().initiatedByUid == request.auth.uid
+            && incoming().approvals.size() == 1
+            && incoming().approvals[0] == request.auth.uid
+            && incoming().rejections.size() == 0
+            && incoming().status in ['pending', 'removed']
+            && exists(/databases/$(database)/documents/users/$(existing().targetUid))
+            && get(/databases/$(database)/documents/users/$(existing().targetUid)).data.familyId == existing().familyId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'initiatedByUid', 'initiatedByName', 'reason', 'approvals', 'rejections',
+              'status', 'activeMembersAtAction', 'targetName', 'targetPhoto',
+              'targetUniversalId', 'updatedAt'
+            ]))
+        );
+    }
+
     // Jurisdictions (Countries, Cities, Districts, Families + Territory Bounds + Leader-Pinned Courts)
     match /jurisdictions/{jurisdictionId} {
       allow get: if isValidId(jurisdictionId);
       allow list: if resource.data.level in ['national', 'city', 'district', 'family'];
-      allow create: if isValidId(jurisdictionId) && isVerified()
+      allow create: if isValidId(jurisdictionId) && isVerified() && isNotBlockedOrFrozen()
         && isValidJurisdiction(incoming())
         && incoming().id == jurisdictionId
         && incoming().createdBy == request.auth.uid
@@ -431,7 +822,8 @@ service cloud.firestore {
             && (!('bounds' in incoming()) || isPointInJurisdictionBounds(incoming().courtLat, incoming().courtLng, incoming().bounds))
             && isElectedLeaderProof(incoming(), incoming().level, incoming().id))
         );
-      allow update: if isValidId(jurisdictionId) && isVerified()
+      allow update: if isValidId(jurisdictionId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(jurisdictionId)
         && isValidJurisdiction(incoming())
         && incoming().id == existing().id
         && incoming().level == existing().level
@@ -457,7 +849,7 @@ service cloud.firestore {
             && 'leaderVoteId' in incoming() && isValidId(incoming().leaderVoteId)
             && 'courtLat' in incoming() && 'courtLng' in incoming()
             && (!('bounds' in existing()) || ('bounds' in incoming() && incoming().bounds == existing().bounds))
-            && (!('bounds' in incoming()) || isPointInJurisdictionBounds(incoming().courtLat, incoming().courtLng, incoming().bounds))
+            && (!('bounds' in existing()) || isPointInJurisdictionBounds(incoming().courtLat, incoming().courtLng, incoming().bounds))
             && isElectedLeaderProof(incoming(), existing().level, existing().id))
         );
     }
@@ -466,13 +858,15 @@ service cloud.firestore {
     match /entities/{entityId} {
       allow get: if isValidId(entityId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
-      allow create: if isValidId(entityId) && isVerified()
+      allow create: if isValidId(entityId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(incoming().scopeId)
         && isValidEntity(incoming())
         && incoming().id == entityId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(entityId) && isVerified()
+      allow update: if isValidId(entityId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(entityId)
         && isValidEntity(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
@@ -491,8 +885,9 @@ service cloud.firestore {
     match /entityMembers/{membershipId} {
       allow get: if isValidId(membershipId);
       allow list: if resource.data.status in ['pending', 'invited', 'approved', 'rejected'];
-      allow create: if isValidId(membershipId) && isVerified()
+      allow create: if isValidId(membershipId) && isVerified() && isNotBlockedOrFrozen()
         && isValidEntityMembership(incoming())
+        && isGroupNotBlocked(incoming().entityId)
         && incoming().id == membershipId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -501,8 +896,9 @@ service cloud.firestore {
           (incoming().uid == request.auth.uid && incoming().status in ['pending', 'approved']) ||
           (incoming().status == 'invited' && incoming().invitedBy == request.auth.uid)
         );
-      allow update: if isValidId(membershipId) && isVerified()
+      allow update: if isValidId(membershipId) && isVerified() && isNotBlockedOrFrozen()
         && isValidEntityMembership(incoming())
+        && isGroupNotBlocked(existing().entityId)
         && incoming().id == existing().id
         && incoming().entityId == existing().entityId
         && incoming().uid == existing().uid
@@ -518,19 +914,21 @@ service cloud.firestore {
         );
     }
 
-    // Candidates (Level Leader & Entity Leader)
+    // Candidates (Level Leader, Entity Leader & Admin Panel Lead)
     match /candidates/{candidateId} {
       allow get: if isValidId(candidateId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
-      allow create: if isValidId(candidateId) && isVerified()
+      allow create: if isValidId(candidateId) && isVerified() && isNotBlockedOrFrozen()
         && isValidCandidate(incoming())
+        && isGroupNotBlocked(incoming().scopeId)
         && incoming().id == candidateId
         && incoming().uid == request.auth.uid
         && incoming().createdAt == request.time
-        && (incoming().targetType == 'entity_leader'
-          || (incoming().amountUsd == 60 && incoming().paymentId is string
+        && (incoming().targetType in ['entity_leader', 'admin_lead']
+          || (incoming().amountUsd == expectedCandidacyAmount()
+            && incoming().paymentId is string
             && exists(/databases/$(database)/documents/payments/$(incoming().paymentId))));
-      allow update: if isValidId(candidateId) && isVerified()
+      allow update: if isValidId(candidateId) && isVerified() && isNotBlockedOrFrozen()
         && (existing().uid == request.auth.uid || isAdmin())
         && isValidCandidate(incoming())
         && incoming().id == existing().id
@@ -543,15 +941,17 @@ service cloud.firestore {
     match /votes/{voteId} {
       allow get: if isValidId(voteId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
-      allow create: if isValidId(voteId) && isVerified()
+      allow create: if isValidId(voteId) && isVerified() && isNotBlockedOrFrozen()
         && isValidVote(incoming())
+        && isGroupNotBlocked(incoming().scopeId)
         && incoming().id == voteId
         && voteId == incoming().targetKey + '_' + request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(voteId) && isVerified()
+      allow update: if isValidId(voteId) && isVerified() && isNotBlockedOrFrozen()
         && (existing().uid == request.auth.uid || isAdmin())
         && isValidVote(incoming())
+        && isGroupNotBlocked(existing().scopeId)
         && incoming().id == existing().id
         && incoming().targetKey == existing().targetKey
         && incoming().targetType == existing().targetType
@@ -565,14 +965,18 @@ service cloud.firestore {
     match /proposals/{proposalId} {
       allow get: if isValidId(proposalId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
-      allow create: if isValidId(proposalId) && isVerified()
+      allow create: if isValidId(proposalId) && isVerified() && isNotBlockedOrFrozen()
         && isValidProposal(incoming())
+        && isGroupNotBlocked(incoming().scopeId)
+        && (!('entityId' in incoming()) || isGroupNotBlocked(incoming().entityId))
         && incoming().id == proposalId
         && incoming().authorUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(proposalId) && isVerified()
+      allow update: if isValidId(proposalId) && isVerified() && isNotBlockedOrFrozen()
         && isValidProposal(incoming())
+        && isGroupNotBlocked(existing().scopeId)
+        && (!('entityId' in existing()) || isGroupNotBlocked(existing().entityId))
         && incoming().id == existing().id
         && incoming().kind == existing().kind
         && incoming().level == existing().level
@@ -592,7 +996,7 @@ service cloud.firestore {
       match /comments/{commentId} {
         allow get: if isValidId(proposalId) && isValidId(commentId);
         allow list: if isValidId(proposalId) && resource.data.proposalId == proposalId;
-        allow create: if isValidId(proposalId) && isValidId(commentId) && isVerified()
+        allow create: if isValidId(proposalId) && isValidId(commentId) && isVerified() && isNotBlockedOrFrozen()
           && isValidComment(incoming())
           && incoming().id == commentId
           && incoming().proposalId == proposalId
@@ -607,12 +1011,13 @@ service cloud.firestore {
     match /forceMembers/{memberId} {
       allow get: if isValidId(memberId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
-      allow create: if isValidId(memberId) && isVerified()
+      allow create: if isValidId(memberId) && isVerified() && isNotBlockedOrFrozen()
         && isValidForceMember(incoming())
+        && isGroupNotBlocked(incoming().scopeId)
         && incoming().id == memberId
         && incoming().joinedAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(memberId) && isVerified()
+      allow update: if isValidId(memberId) && isVerified() && isNotBlockedOrFrozen()
         && (existing().uid == request.auth.uid || isAdmin())
         && isValidForceMember(incoming())
         && incoming().id == existing().id
@@ -628,7 +1033,7 @@ service cloud.firestore {
     match /payments/{paymentId} {
       allow get: if isValidId(paymentId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
-      allow create: if isValidId(paymentId) && isVerified()
+      allow create: if isValidId(paymentId) && isVerified() && isNotBlockedOrFrozen()
         && isValidPaymentRecord(incoming())
         && incoming().id == paymentId
         && incoming().createdAt == request.time;
@@ -650,6 +1055,183 @@ service cloud.firestore {
         && incoming().senderUid == existing().senderUid
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+    }
+
+    // User & Content Moderation Reports
+    match /userReports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn()
+        && (existing().reporterUid == request.auth.uid
+          || isGlobalCourtMember()
+          || isApprovedAdminLead()
+          || isApprovedDelegate('moderate_users')
+          || isApprovedDelegate('moderate_groups'));
+      allow list: if isSignedIn()
+        && (resource.data.reporterUid == request.auth.uid
+          || (resource.data.status in ['open', 'resolved', 'dismissed']
+            && (isGlobalCourtMember()
+              || isApprovedAdminLead()
+              || isApprovedDelegate('moderate_users')
+              || isApprovedDelegate('moderate_groups'))));
+      allow create: if isValidId(reportId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidUserReport(incoming())
+        && incoming().id == reportId
+        && incoming().reporterUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_users') || isApprovedDelegate('moderate_groups'))
+        && isValidUserReport(incoming())
+        && incoming().id == existing().id
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolutionNote', 'reviewedBy', 'reviewedByName', 'updatedAt'
+        ]);
+    }
+
+    // User Moderation (Block / Unblock / Timed Freeze)
+    match /userModeration/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.status in ['active', 'frozen', 'blocked'];
+      allow create: if isValidId(uid) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_users'))
+        && isValidUserModeration(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_users'))
+        && isValidUserModeration(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'status', 'frozenUntilMs', 'freezeDurationLabel',
+          'reason', 'updatedBy', 'updatedByName', 'updatedAt'
+        ]);
+    }
+
+    // Blocked Jurisdictions & Entities at Any Level
+    match /blockedGroups/{groupId} {
+      allow get: if isValidId(groupId);
+      allow list: if resource.data.groupType in ['jurisdiction', 'entity'];
+      allow create: if isValidId(groupId) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_groups'))
+        && isValidBlockedGroup(incoming())
+        && incoming().id == groupId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(groupId) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_groups'))
+        && isValidBlockedGroup(incoming())
+        && incoming().id == existing().id
+        && incoming().groupType == existing().groupType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'level', 'name', 'blocked', 'reason', 'updatedBy', 'updatedByName', 'updatedAt'
+        ]);
+    }
+
+    // Platform Payment Settings (Alirada C2P amount, refCode, previewToken)
+    match /platformSettings/{settingId} {
+      allow get: if settingId == 'alirada';
+      allow list: if resource.data.id == 'alirada';
+      allow create: if settingId == 'alirada' && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('manage_payments'))
+        && isValidPlatformPaymentConfig(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if settingId == 'alirada' && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('manage_payments'))
+        && isValidPlatformPaymentConfig(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'refCode', 'pointsAmount', 'previewToken', 'updatedBy', 'updatedByName', 'updatedAt'
+        ]);
+    }
+
+    // Admin Delegates (Created by Approved Admin Lead / Global Court; Approved or Rejected ONLY by Global Court Member)
+    match /adminDelegates/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.globalCourtStatus in ['pending', 'approved', 'rejected'];
+      allow create: if isValidId(uid) && isVerified()
+        && isValidAdminDelegate(incoming())
+        && incoming().uid == uid
+        && incoming().delegatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isGlobalCourtMember() ||
+          (isApprovedAdminLead() && incoming().globalCourtStatus == 'pending')
+        );
+      allow update: if isValidId(uid) && isVerified()
+        && isValidAdminDelegate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isGlobalCourtMember() ||
+          (isApprovedAdminLead()
+            && incoming().globalCourtStatus == 'pending'
+            && incoming().delegatedBy == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'universalId', 'delegatedBy',
+              'delegatedByName', 'tasks', 'globalCourtStatus', 'updatedAt'
+            ]))
+        );
+    }
+
+    // Admin Panel Leader Global Court Approvals (Approved or Rejected ONLY by Global Court Member)
+    match /adminLeadApprovals/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.globalCourtStatus in ['pending', 'approved', 'rejected'];
+      allow create: if isValidId(uid) && isVerified()
+        && isValidAdminLeadApproval(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isGlobalCourtMember() ||
+          (incoming().uid == request.auth.uid && incoming().globalCourtStatus == 'pending')
+        );
+      allow update: if isValidId(uid) && isVerified()
+        && isValidAdminLeadApproval(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isGlobalCourtMember() ||
+          (existing().uid == request.auth.uid
+            && existing().globalCourtStatus != 'approved'
+            && incoming().globalCourtStatus == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'universalId', 'candidateId', 'globalCourtStatus', 'updatedAt'
+            ]))
+        );
+    }
+
+    // Verified Global Court Seats (National & Global Elected Leaders)
+    match /globalCourtSeats/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.level in ['global', 'national'];
+      allow create: if isValidId(uid) && isVerified() && isOwner(uid)
+        && isValidGlobalCourtSeat(incoming())
+        && isGlobalCourtMemberProof(incoming().candidateId, incoming().voteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isVerified() && isOwner(uid)
+        && isValidGlobalCourtSeat(incoming())
+        && isGlobalCourtMemberProof(incoming().candidateId, incoming().voteId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
     }
   }
 }

@@ -18,6 +18,7 @@
         "districtName": { "type": "string", "maxLength": 120 },
         "familyId": { "type": "string", "maxLength": 128 },
         "familyName": { "type": "string", "maxLength": 120 },
+        "lastActiveMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -115,7 +116,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "targetType": { "type": "string", "enum": ["level_leader", "entity_leader"] },
+        "targetType": { "type": "string", "enum": ["level_leader", "entity_leader", "admin_lead"] },
         "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
         "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "entityId": { "type": "string", "maxLength": 128 },
@@ -257,7 +258,22 @@
         "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "type": { "type": "string", "enum": ["court_tag", "command_tag", "report_tag", "entity_invite", "reply"] },
+        "type": {
+          "type": "string",
+          "enum": [
+            "court_tag",
+            "command_tag",
+            "report_tag",
+            "entity_invite",
+            "reply",
+            "family_join_request",
+            "family_join_approved",
+            "family_removal_vote",
+            "family_member_removed",
+            "admin_moderation",
+            "global_court_review"
+          ]
+        },
         "title": { "type": "string", "minLength": 1, "maxLength": 180 },
         "message": { "type": "string", "minLength": 1, "maxLength": 500 },
         "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
@@ -268,6 +284,183 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "recipientUid", "senderUid", "senderName", "type", "title", "message", "level", "scopeId", "read", "createdAt"]
+    },
+    "FamilyJoinRequest": {
+      "title": "FamilyJoinRequest",
+      "description": "Join request for an existing Family group requiring majority acceptance (>50% of existing members).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "familyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "applicantPhoto": { "type": "string", "maxLength": 1000 },
+        "applicantUniversalId": { "type": "string", "maxLength": 32 },
+        "approvals": { "type": "array", "description": "UIDs of existing Family members who accepted." },
+        "rejections": { "type": "array", "description": "UIDs of existing Family members who rejected." },
+        "status": { "type": "string", "enum": ["pending", "approved", "completed", "rejected"] },
+        "totalMembersAtAction": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "familyId", "familyName", "applicantUid", "applicantName", "approvals", "rejections", "status", "createdAt", "updatedAt"]
+    },
+    "FamilyRemovalRequest": {
+      "title": "FamilyRemovalRequest",
+      "description": "Removal motion for an existing Family member requiring majority vote (>50% of active Family members).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "familyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "targetPhoto": { "type": "string", "maxLength": 1000 },
+        "targetUniversalId": { "type": "string", "maxLength": 32 },
+        "initiatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "initiatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "approvals": { "type": "array", "description": "UIDs of active Family members voting to remove." },
+        "rejections": { "type": "array", "description": "UIDs of active Family members voting to keep." },
+        "status": { "type": "string", "enum": ["pending", "removed", "rejected"] },
+        "activeMembersAtAction": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "familyId", "familyName", "targetUid", "targetName", "initiatedByUid", "initiatedByName", "approvals", "rejections", "status", "createdAt", "updatedAt"]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "Moderation report filed against a user, group, entity, or proposal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["user", "group", "entity", "proposal"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "reason": { "type": "string", "enum": ["harassment", "spam", "fraud", "impersonation", "policy_violation", "other"] },
+        "details": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "resolutionNote": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetType", "targetId", "targetName", "reason", "details", "reporterUid", "reporterName", "status", "createdAt", "updatedAt"]
+    },
+    "UserModeration": {
+      "title": "UserModeration",
+      "description": "Moderation state (active, timed freeze, or blocked) applied to a citizen.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "frozen", "blocked"] },
+        "frozenUntilMs": { "type": "number" },
+        "freezeDurationLabel": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "status", "frozenUntilMs", "updatedBy", "updatedByName", "createdAt", "updatedAt"]
+    },
+    "BlockedGroup": {
+      "title": "BlockedGroup",
+      "description": "Block status for any jurisdiction territory or entity at any governance level.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupType": { "type": "string", "enum": ["jurisdiction", "entity"] },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "blocked": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "groupType", "level", "name", "blocked", "updatedBy", "updatedByName", "createdAt", "updatedAt"]
+    },
+    "PlatformPaymentConfig": {
+      "title": "PlatformPaymentConfig",
+      "description": "Dynamic Alirada C2P SDK payment amount, payment code, and preview token.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["alirada"] },
+        "refCode": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "pointsAmount": { "type": "number" },
+        "previewToken": { "type": "string", "minLength": 10, "maxLength": 4000 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "refCode", "pointsAmount", "previewToken", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "AdminDelegate": {
+      "title": "AdminDelegate",
+      "description": "Delegated admin tasks assigned to a member, subject to Global Court approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "universalId": { "type": "string", "maxLength": 32 },
+        "delegatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "delegatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tasks": { "type": "array", "description": "Delegated permissions list." },
+        "globalCourtStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "delegatedBy", "delegatedByName", "tasks", "globalCourtStatus", "createdAt", "updatedAt"]
+    },
+    "AdminLeadApproval": {
+      "title": "AdminLeadApproval",
+      "description": "Global Court Member approval/rejection decision for the Admin Panel Leader.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "universalId": { "type": "string", "maxLength": 32 },
+        "candidateId": { "type": "string", "maxLength": 260 },
+        "globalCourtStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "globalCourtStatus", "createdAt", "updatedAt"]
+    },
+    "GlobalCourtSeat": {
+      "title": "GlobalCourtSeat",
+      "description": "Verified Global Court Member seat backed by National or Global Leader election records.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "level": { "type": "string", "enum": ["global", "national"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "scopeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "candidateId": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "voteId": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "level", "scopeId", "scopeName", "candidateId", "voteId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -293,7 +486,7 @@
     },
     "/candidates/{candidateId}": {
       "schema": { "$ref": "#/entities/Candidate" },
-      "description": "Level leader and entity leader candidates."
+      "description": "Level leader, entity leader, and admin panel lead candidates."
     },
     "/votes/{voteId}": {
       "schema": { "$ref": "#/entities/Vote" },
@@ -318,6 +511,42 @@
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },
       "description": "Recipient-scoped notifications when members are tagged or invited."
+    },
+    "/familyJoinRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FamilyJoinRequest" },
+      "description": "Family join requests requiring majority active member acceptance."
+    },
+    "/familyRemovalRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FamilyRemovalRequest" },
+      "description": "Family member removal votes requiring majority active member approval."
+    },
+    "/userReports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserReport" },
+      "description": "Citizen reports against users, groups, entities, or proposals."
+    },
+    "/userModeration/{uid}": {
+      "schema": { "$ref": "#/entities/UserModeration" },
+      "description": "Timed freeze or block moderation records for citizens."
+    },
+    "/blockedGroups/{groupId}": {
+      "schema": { "$ref": "#/entities/BlockedGroup" },
+      "description": "Block/unblock status for any jurisdiction territory or entity."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformPaymentConfig" },
+      "description": "Platform-wide configuration including Alirada SDK amount and code."
+    },
+    "/adminDelegates/{uid}": {
+      "schema": { "$ref": "#/entities/AdminDelegate" },
+      "description": "Admin task delegations pending or approved by Global Court Members."
+    },
+    "/adminLeadApprovals/{uid}": {
+      "schema": { "$ref": "#/entities/AdminLeadApproval" },
+      "description": "Global Court Member approvals and rejections for Admin Panel Leaders."
+    },
+    "/globalCourtSeats/{uid}": {
+      "schema": { "$ref": "#/entities/GlobalCourtSeat" },
+      "description": "Verified Global Court seats backed by National or Global Leader elections."
     }
   }
 }

@@ -1,27 +1,38 @@
 import { useState } from 'react';
 import {
   ArrowRight,
+  Ban,
   Building2,
+  CheckCircle2,
   Coins,
   Crown,
   Flag,
   Gavel,
   Layers,
+  Lock,
   MapPin,
   Plus,
-  Scale,
   Shield,
+  UserMinus,
   Users,
+  XCircle,
 } from 'lucide-react';
-import { ALIRADA_CANDIDACY_CONFIG, payCandidacyViaAlirada } from '../lib/alirada';
+import { payCandidacyViaAlirada } from '../lib/alirada';
 import {
   castChangeableVote,
+  completeApprovedFamilyJoin,
   createProposal,
+  getFamilyMemberBreakdown,
+  getMemberActivityStatus,
   getMembersForLevel,
   isEligibleToVoteLevelLeader,
   joinOrFundForce,
   recordAliradaPayment,
   registerCandidate,
+  requestJoinFamily,
+  requestRemoveFamilyMember,
+  voteFamilyJoinRequest,
+  voteFamilyRemovalRequest,
 } from '../lib/governanceService';
 import { generateUniversalId } from '../lib/universalId';
 import {
@@ -31,6 +42,8 @@ import {
   DEPARTMENTS,
   DepartmentName,
   EntityMembership,
+  FamilyJoinRequest,
+  FamilyRemovalRequest,
   ForceMember,
   GovernanceLevel,
   GuideStep,
@@ -38,14 +51,17 @@ import {
   LEVEL_SPECS,
   LevelSubTab,
   PaymentRecord,
+  PlatformPaymentConfig,
   Proposal,
   ProposalKind,
+  UserModerationRecord,
   UserProfile,
   VoteRecord,
 } from '../types/governance';
 import { CourtTerritoryPicker } from './CourtTerritoryPicker';
 import { ProposalCard } from './ProposalCard';
 import { LinkifiedText, StepGuideBuilder, StepGuideViewer } from './StepGuide';
+import { UserBadge, useUserProfileModal } from './UserProfileContext';
 
 interface LevelGovernanceViewProps {
   level: GovernanceLevel;
@@ -64,6 +80,12 @@ interface LevelGovernanceViewProps {
   votes: VoteRecord[];
   proposals: Proposal[];
   forceMembers: ForceMember[];
+  aliradaConfig: PlatformPaymentConfig;
+  familyJoinRequests: FamilyJoinRequest[];
+  familyRemovalRequests?: FamilyRemovalRequest[];
+  userModerations?: UserModerationRecord[];
+  blockedGroupIds?: Set<string>;
+  isUserRestricted?: boolean;
   onEnterEntity: (entity: CivicEntity) => void;
   onOpenCreateEntity: () => void;
   onSignIn: () => void;
@@ -98,12 +120,22 @@ export function LevelGovernanceView({
   votes,
   proposals,
   forceMembers,
+  aliradaConfig,
+  familyJoinRequests,
+  familyRemovalRequests = [],
+  userModerations = [],
+  blockedGroupIds,
+  isUserRestricted = false,
   onEnterEntity,
   onOpenCreateEntity,
   onSignIn,
 }: LevelGovernanceViewProps) {
+  const { openUserProfile } = useUserProfileModal();
   const spec = LEVEL_SPECS[level];
   const currentYear = new Date().getFullYear();
+  const isGroupBlocked = Boolean(blockedGroupIds?.has(scopeId));
+  const writesDisabled = isGroupBlocked || isUserRestricted;
+  const [familyBusy, setFamilyBusy] = useState(false);
 
   const [forceFundAmount, setForceFundAmount] = useState('50');
   const [forceBusy, setForceBusy] = useState(false);
@@ -227,20 +259,21 @@ export function LevelGovernanceView({
   };
 
   const handlePayCandidacyAlirada = async () => {
-    if (!currentUser || aliradaBusy) return;
+    if (!currentUser || aliradaBusy || writesDisabled) return;
     setAliradaBusy(true);
     setAliradaError(null);
     try {
       const { receipt, externalOrderId } = await payCandidacyViaAlirada(
-        `Alselm ${spec.shortLabel} Leader Candidacy (${scopeName})`
+        `Alselm ${spec.shortLabel} Leader Candidacy (${scopeName})`,
+        aliradaConfig
       );
-      const pts = Number(receipt.points_amount) || ALIRADA_CANDIDACY_CONFIG.pointsAmount;
+      const pts = Number(receipt.points_amount) || aliradaConfig.pointsAmount;
       const payment = await recordAliradaPayment({
         purpose: 'candidacy_fee',
         level,
         scopeId,
         pointsAmount: pts,
-        refCode: receipt.ref_code || ALIRADA_CANDIDACY_CONFIG.refCode,
+        refCode: receipt.ref_code || aliradaConfig.refCode,
         orderId: String(receipt.order_id || externalOrderId),
         orderNumber: receipt.order_number,
         externalOrderId: receipt.external_order_id || externalOrderId,
@@ -298,8 +331,9 @@ export function LevelGovernanceView({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
+                disabled={writesDisabled}
                 onClick={() => openComposerFor(primaryKind)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-40"
               >
                 <Plus className="w-3.5 h-3.5" />
                 {primaryLabel}
@@ -307,8 +341,9 @@ export function LevelGovernanceView({
               {secondaryLabel && secondaryKind && (
                 <button
                   type="button"
+                  disabled={writesDisabled}
                   onClick={() => openComposerFor(secondaryKind)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-500/40 text-amber-700 dark:text-amber-400 font-semibold text-xs hover:bg-amber-500/10 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-500/40 text-amber-700 dark:text-amber-400 font-semibold text-xs hover:bg-amber-500/10 cursor-pointer disabled:opacity-40"
                 >
                   <Flag className="w-3.5 h-3.5" />
                   {secondaryLabel}
@@ -555,6 +590,15 @@ export function LevelGovernanceView({
         </div>
       </div>
 
+      {isGroupBlocked && (
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 flex items-center gap-3 text-xs text-red-700 dark:text-red-300">
+          <Ban className="w-4 h-4 shrink-0" />
+          <span>
+            <strong>{scopeName}</strong> is currently blocked by the Admin Panel. New proposals, votes, and leadership filings in this group are suspended until unblocked.
+          </span>
+        </div>
+      )}
+
       {/* Tab Content */}
       {activeTab === 'overview' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -601,11 +645,18 @@ export function LevelGovernanceView({
               </div>
               <div>
                 <dt className="text-xs text-stone-500 dark:text-stone-400">Current Elected Leader</dt>
-                <dd className="text-stone-900 dark:text-stone-100 font-semibold flex flex-wrap items-center gap-2">
-                  <span>
-                    {currentLeaderCandidate?.displayName || 'Open Seat (60 pts Alirada Candidacy)'}
-                  </span>
-                  {isElectedLeader && activeJurisdiction && (
+                <dd className="text-stone-900 dark:text-stone-100 font-semibold flex flex-wrap items-center gap-2 mt-1">
+                  {currentLeaderCandidate ? (
+                    <UserBadge
+                      uid={currentLeaderCandidate.uid}
+                      displayName={currentLeaderCandidate.displayName}
+                      photoURL={currentLeaderCandidate.photoURL}
+                      size="sm"
+                    />
+                  ) : (
+                    <span>Open Seat ({aliradaConfig.pointsAmount} pts Alirada Candidacy)</span>
+                  )}
+                  {isElectedLeader && activeJurisdiction && !writesDisabled && (
                     <button
                       type="button"
                       onClick={() => onTabChange('court')}
@@ -674,12 +725,24 @@ export function LevelGovernanceView({
                       : `${activeJurisdiction.name} Territory — Court Not Yet Pinned`}
                   </span>
                 </div>
-                <p className="text-xs text-stone-600 dark:text-stone-300">
-                  {activeJurisdiction.courtPinned
-                    ? `Court coordinates: ${(activeJurisdiction.courtLat ?? activeJurisdiction.lat).toFixed(4)}, ${(activeJurisdiction.courtLng ?? activeJurisdiction.lng).toFixed(4)}. Only the elected Leader of ${activeJurisdiction.name} can move this pin inside its territory.`
-                    : currentLeaderCandidate
-                    ? `${currentLeaderCandidate.displayName} is the elected Leader of ${activeJurisdiction.name} and may pin the Court inside this territory.`
-                    : `Elect a Leader for ${activeJurisdiction.name} first. Only the elected Leader can pin its Court inside ${activeJurisdiction.name}'s territory.`}
+                <p className="text-xs text-stone-600 dark:text-stone-300 flex flex-wrap items-center gap-1.5">
+                  {activeJurisdiction.courtPinned ? (
+                    `Court coordinates: ${(activeJurisdiction.courtLat ?? activeJurisdiction.lat).toFixed(4)}, ${(activeJurisdiction.courtLng ?? activeJurisdiction.lng).toFixed(4)}. Only the elected Leader of ${activeJurisdiction.name} can move this pin inside its territory.`
+                  ) : currentLeaderCandidate ? (
+                    <>
+                      <UserBadge
+                        uid={currentLeaderCandidate.uid}
+                        displayName={currentLeaderCandidate.displayName}
+                        photoURL={currentLeaderCandidate.photoURL}
+                        size="xs"
+                      />
+                      <span>
+                        is the elected Leader of {activeJurisdiction.name} and may pin the Court inside this territory.
+                      </span>
+                    </>
+                  ) : (
+                    `Elect a Leader for ${activeJurisdiction.name} first. Only the elected Leader can pin its Court inside ${activeJurisdiction.name}'s territory.`
+                  )}
                 </p>
               </div>
               {!currentLeaderCandidate && (
@@ -734,7 +797,7 @@ export function LevelGovernanceView({
                 {!myForceMember && (
                   <button
                     type="button"
-                    disabled={forceBusy}
+                    disabled={forceBusy || writesDisabled}
                     onClick={async () => {
                       setForceBusy(true);
                       try {
@@ -765,7 +828,7 @@ export function LevelGovernanceView({
                   />
                   <button
                     type="button"
-                    disabled={forceBusy}
+                    disabled={forceBusy || writesDisabled}
                     onClick={async () => {
                       const amt = Number(forceFundAmount);
                       if (!Number.isFinite(amt) || amt < 1) return;
@@ -800,6 +863,32 @@ export function LevelGovernanceView({
             )}
           </div>
 
+          {levelForceMembers.length > 0 && (
+            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 space-y-2.5">
+              <div className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                Active Force Members ({levelForceMembers.length})
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                {levelForceMembers.map((fm) => (
+                  <div
+                    key={fm.id}
+                    className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12]"
+                  >
+                    <UserBadge
+                      uid={fm.uid}
+                      displayName={fm.displayName}
+                      photoURL={fm.photoURL}
+                      size="xs"
+                    />
+                    <span className="font-mono text-[11px] text-[#9A740B] dark:text-[#D4AF37]">
+                      ${(fm.totalFundedUsd || 0).toFixed(0)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {renderProposalsSection(
             ['force_command', 'force_report'],
             `${spec.shortLabel} Force Commands & Reports`,
@@ -820,10 +909,20 @@ export function LevelGovernanceView({
                   <Crown className="w-4 h-4" />
                   <span>{spec.shortLabel} Leader Election ({currentYear})</span>
                 </div>
-                <h3 className="font-cinzel text-xl font-semibold text-stone-900 dark:text-stone-100">
-                  {currentLeaderCandidate
-                    ? `Current Leader: ${currentLeaderCandidate.displayName}`
-                    : `Elect ${scopeName} Leader`}
+                <h3 className="font-cinzel text-xl font-semibold text-stone-900 dark:text-stone-100 flex flex-wrap items-center gap-2">
+                  {currentLeaderCandidate ? (
+                    <>
+                      <span>Current Leader:</span>
+                      <UserBadge
+                        uid={currentLeaderCandidate.uid}
+                        displayName={currentLeaderCandidate.displayName}
+                        photoURL={currentLeaderCandidate.photoURL}
+                        size="sm"
+                      />
+                    </>
+                  ) : (
+                    `Elect ${scopeName} Leader`
+                  )}
                 </h3>
                 <p className="text-xs text-stone-500 dark:text-stone-400">
                   {spec.leaderElectorate}
@@ -834,12 +933,14 @@ export function LevelGovernanceView({
                 <button
                   type="button"
                   id="alirada-pay-btn-c2p-2lzu-7726"
-                  disabled={aliradaBusy}
+                  disabled={aliradaBusy || writesDisabled}
                   onClick={handlePayCandidacyAlirada}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-bold text-xs disabled:opacity-60 shrink-0 cursor-pointer"
                 >
                   <Coins className="w-4 h-4" />
-                  {aliradaBusy ? 'Opening Alirada...' : 'Pay 60 pts via Alirada'}
+                  {aliradaBusy
+                    ? 'Opening Alirada...'
+                    : `Pay ${aliradaConfig.pointsAmount} pts via Alirada`}
                 </button>
               )}
             </div>
@@ -919,15 +1020,14 @@ export function LevelGovernanceView({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <h4 className="font-cinzel font-semibold text-base text-stone-900 dark:text-stone-100">
-                          {c.displayName}
-                        </h4>
-                        <div className="text-xs text-stone-500 dark:text-stone-400 font-mono">
-                          Paid {c.amountUsd || 60} pts via Alirada ({c.paidYear})
-                        </div>
-                      </div>
-                      <span className="font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                      <UserBadge
+                        uid={c.uid}
+                        displayName={c.displayName}
+                        photoURL={c.photoURL}
+                        subtitle={`Paid ${c.amountUsd || aliradaConfig.pointsAmount} pts via Alirada (${c.paidYear})`}
+                        size="md"
+                      />
+                      <span className="font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums shrink-0">
                         {count} {count === 1 ? 'vote' : 'votes'}
                       </span>
                     </div>
@@ -937,7 +1037,7 @@ export function LevelGovernanceView({
                     <StepGuideViewer steps={c.steps} />
                     <button
                       type="button"
-                      disabled={!voteEligibility.eligible || busy}
+                      disabled={!voteEligibility.eligible || busy || writesDisabled}
                       onClick={() =>
                         currentUser &&
                         castChangeableVote({
@@ -991,6 +1091,33 @@ export function LevelGovernanceView({
                 );
               })}
             </div>
+
+            {electedEntityLeaders.length > 0 && (
+              <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-2">
+                <div className="text-xs font-semibold text-stone-500 dark:text-stone-400">
+                  Elected Entity Leaders
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {electedEntityLeaders.map((item) => {
+                    const leaderObj = allUsers.find((u) => u.uid === item.leaderUid);
+                    return (
+                      <div
+                        key={item.entity.id}
+                        className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] text-xs"
+                      >
+                        <UserBadge
+                          uid={item.leaderUid}
+                          displayName={item.leaderName}
+                          photoURL={leaderObj?.photoURL}
+                          subtitle={`${item.entity.name} (${item.entity.department})`}
+                          size="xs"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {renderProposalsSection(
@@ -1071,60 +1198,407 @@ export function LevelGovernanceView({
         </div>
       )}
 
-      {activeTab === 'members' && (
-        <div className="space-y-4">
-          <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
-              <Users className="w-4 h-4" />
-              <span>{spec.shortLabel} Members — {scopeName}</span>
-            </div>
-            <p className="text-xs text-stone-600 dark:text-stone-300">
-              {spec.membersComposition}
-            </p>
-          </div>
+      {activeTab === 'members' && (() => {
+        const sortedMembers = [...levelMembers].sort((a, b) => {
+          const aActive = getMemberActivityStatus(a, userModerations).active ? 1 : 0;
+          const bActive = getMemberActivityStatus(b, userModerations).active ? 1 : 0;
+          return bActive - aActive;
+        });
+        const activeCount = sortedMembers.filter(
+          (m) => getMemberActivityStatus(m, userModerations).active
+        ).length;
+        const inactiveCount = sortedMembers.length - activeCount;
 
-          {levelMembers.length === 0 ? (
-            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 text-center text-xs text-stone-500 dark:text-stone-400">
-              No citizens have assigned themselves to {scopeName} yet. Update your Profile to join this jurisdiction.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {levelMembers.map((m) => (
-                <div
-                  key={m.uid}
-                  className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 flex items-center gap-3"
-                >
-                  {m.photoURL ? (
-                    <img
-                      src={m.photoURL}
-                      alt={m.displayName}
-                      referrerPolicy="no-referrer"
-                      className="w-10 h-10 rounded-full object-cover border border-[#D4AF37]/40 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-10 h-10 rounded-full bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37] flex items-center justify-center font-cinzel font-bold text-sm shrink-0">
-                      {m.displayName.slice(0, 1).toUpperCase()}
-                    </div>
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-stone-900 dark:text-stone-100 truncate">
-                      {m.displayName}
-                    </div>
-                    <div className="text-[11px] font-mono text-[#9A740B] dark:text-[#D4AF37] truncate">
-                      {m.universalId || generateUniversalId(m.uid)}
-                    </div>
-                    <div className="text-xs text-stone-500 dark:text-stone-400 truncate">
-                      {[m.countryName, m.cityName, m.districtName, m.familyName]
-                        .filter(Boolean)
-                        .join(' · ') || 'Global Citizen'}
-                    </div>
-                  </div>
+        const isMemberOfFamily = Boolean(
+          level === 'family' && currentUser && currentUser.familyId === scopeId
+        );
+        const myActivity = currentUser
+          ? getMemberActivityStatus(currentUser, userModerations)
+          : null;
+        const joinBreakdown = getFamilyMemberBreakdown(
+          scopeId,
+          allUsers,
+          userModerations,
+          !isMemberOfFamily ? currentUser?.uid : undefined
+        );
+        const myFamilyBreakdown = getFamilyMemberBreakdown(
+          scopeId,
+          allUsers,
+          userModerations
+        );
+        const activeFamilyVoterUids = myFamilyBreakdown.activeMembers.map((m) => m.uid);
+        const removalPoolCount = Math.max(1, activeFamilyVoterUids.length);
+        const removalThreshold = Math.floor(removalPoolCount / 2) + 1;
+        const pendingRemovalsForFamily = familyRemovalRequests.filter(
+          (r) => r.familyId === scopeId && r.status === 'pending'
+        );
+
+        return (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                  <Users className="w-4 h-4" />
+                  <span>{spec.shortLabel} Members — {scopeName}</span>
                 </div>
-              ))}
+                <div className="font-mono text-xs text-stone-500 dark:text-stone-400">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                    {activeCount} Active
+                  </span>{' '}
+                  · <span>{inactiveCount} Inactive</span>
+                </div>
+              </div>
+              <p className="text-xs text-stone-600 dark:text-stone-300">
+                {spec.membersComposition}
+              </p>
             </div>
-          )}
-        </div>
-      )}
+
+            {level === 'family' && activeJurisdiction && (
+              <div className="rounded-xl border border-[#D4AF37]/40 bg-white dark:bg-[#131720] p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                    <Lock className="w-4 h-4" />
+                    <span>Family Group Active-Member Majority Admission &amp; Removal</span>
+                  </div>
+                  {joinBreakdown.allMembers.length > 0 && (
+                    <span className="font-mono text-[11px] text-stone-500 dark:text-stone-400">
+                      Join threshold: {joinBreakdown.majorityThreshold} / {joinBreakdown.votingPool.length}{' '}
+                      {joinBreakdown.activeMembers.length > 0 ? 'active members' : 'members'} (
+                      {joinBreakdown.inactiveMembers.length} inactive)
+                    </span>
+                  )}
+                </div>
+
+                {(() => {
+                  const pendingForThisFamily = familyJoinRequests.filter(
+                    (r) => r.familyId === scopeId && r.status === 'pending'
+                  );
+                  const myReq = currentUser
+                    ? familyJoinRequests.find(
+                        (r) => r.familyId === scopeId && r.applicantUid === currentUser.uid
+                      )
+                    : undefined;
+
+                  return (
+                    <div className="space-y-3">
+                      {!currentUser ? (
+                        <button
+                          type="button"
+                          onClick={onSignIn}
+                          className="px-3.5 py-2 rounded-lg bg-[#C59B27] text-stone-950 font-semibold text-xs cursor-pointer"
+                        >
+                          Sign in with Google to Request Membership
+                        </button>
+                      ) : !isMemberOfFamily && joinBreakdown.allMembers.length > 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <p className="text-xs text-stone-600 dark:text-stone-300">
+                            {myReq?.status === 'approved'
+                              ? 'Most active Family members accepted your request! Complete your admission below.'
+                              : myReq?.status === 'pending'
+                              ? `Your join request is pending (${myReq.approvals.length} active accepts · ${myReq.rejections.length} rejects; need ${joinBreakdown.majorityThreshold} of ${joinBreakdown.votingPool.length} active members).`
+                              : 'After creation, new citizens need majority acceptance (>50%) from active Family members to join, and majority of active members can remove a member.'}
+                          </p>
+                          {myReq?.status === 'approved' ? (
+                            <button
+                              type="button"
+                              disabled={familyBusy}
+                              onClick={async () => {
+                                setFamilyBusy(true);
+                                try {
+                                  await completeApprovedFamilyJoin(myReq, currentUser);
+                                } finally {
+                                  setFamilyBusy(false);
+                                }
+                              }}
+                              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs cursor-pointer shrink-0"
+                            >
+                              Complete Joining Family
+                            </button>
+                          ) : myReq?.status !== 'pending' ? (
+                            <button
+                              type="button"
+                              disabled={familyBusy || writesDisabled}
+                              onClick={async () => {
+                                setFamilyBusy(true);
+                                try {
+                                  await requestJoinFamily({
+                                    family: activeJurisdiction,
+                                    applicant: currentUser,
+                                    existingFamilyMembers: joinBreakdown.allMembers,
+                                    activeFamilyMembersCount: joinBreakdown.votingPool.length,
+                                  });
+                                } finally {
+                                  setFamilyBusy(false);
+                                }
+                              }}
+                              className="px-4 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer shrink-0 disabled:opacity-50"
+                            >
+                              Request to Join Family
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-stone-500 dark:text-stone-400">
+                          Active Family threshold: <strong>{myFamilyBreakdown.majorityThreshold}</strong> of{' '}
+                          <strong>{myFamilyBreakdown.votingPool.length}</strong> active members (
+                          {myFamilyBreakdown.inactiveMembers.length} inactive). Only active members vote on admissions and member removals.
+                        </p>
+                      )}
+
+                      {isMemberOfFamily && pendingForThisFamily.length > 0 && (
+                        <div className="divide-y divide-stone-200 dark:divide-stone-800 pt-2 border-t border-stone-200 dark:border-stone-800">
+                          {pendingForThisFamily.map((req) => {
+                            const iApproved = req.approvals.includes(currentUser!.uid);
+                            const iRejected = req.rejections.includes(currentUser!.uid);
+                            const applicantProfile = allUsers.find((u) => u.uid === req.applicantUid);
+                            const canVote = Boolean(myActivity?.active && !writesDisabled);
+                            return (
+                              <div
+                                key={req.id}
+                                className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                              >
+                                <div className="space-y-1">
+                                  <UserBadge
+                                    uid={req.applicantUid}
+                                    displayName={applicantProfile?.displayName || req.applicantName}
+                                    photoURL={applicantProfile?.photoURL || req.applicantPhoto}
+                                    subtitle={`Active accepts: ${req.approvals.length}/${myFamilyBreakdown.majorityThreshold} needed · Rejects: ${req.rejections.length}`}
+                                    size="sm"
+                                  />
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={familyBusy || !canVote}
+                                    onClick={async () => {
+                                      setFamilyBusy(true);
+                                      try {
+                                        await voteFamilyJoinRequest({
+                                          request: req,
+                                          voter: currentUser!,
+                                          accept: true,
+                                          activeFamilyMemberUids: activeFamilyVoterUids,
+                                          fallbackMembersCount: myFamilyBreakdown.allMembers.length,
+                                        });
+                                      } finally {
+                                        setFamilyBusy(false);
+                                      }
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                                      iApproved
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'border border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    {iApproved ? 'Accepted' : 'Accept'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={familyBusy || !canVote}
+                                    onClick={async () => {
+                                      setFamilyBusy(true);
+                                      try {
+                                        await voteFamilyJoinRequest({
+                                          request: req,
+                                          voter: currentUser!,
+                                          accept: false,
+                                          activeFamilyMemberUids: activeFamilyVoterUids,
+                                          fallbackMembersCount: myFamilyBreakdown.allMembers.length,
+                                        });
+                                      } finally {
+                                        setFamilyBusy(false);
+                                      }
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                                      iRejected
+                                        ? 'bg-red-600 text-white'
+                                        : 'border border-red-500/40 text-red-700 dark:text-red-300'
+                                    }`}
+                                  >
+                                    <XCircle className="w-3.5 h-3.5" />
+                                    {iRejected ? 'Rejected' : 'Reject'}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {sortedMembers.length === 0 ? (
+              <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 text-center text-xs text-stone-500 dark:text-stone-400">
+                No citizens have assigned themselves to {scopeName} yet. Update your Profile to join this jurisdiction.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {sortedMembers.map((m) => {
+                  const status = getMemberActivityStatus(m, userModerations);
+                  const pendingRemoval =
+                    level === 'family'
+                      ? pendingRemovalsForFamily.find((r) => r.targetUid === m.uid)
+                      : undefined;
+                  const canVoteRemoval = Boolean(
+                    isMemberOfFamily &&
+                      activeJurisdiction &&
+                      currentUser &&
+                      m.uid !== currentUser.uid &&
+                      myActivity?.active &&
+                      !writesDisabled
+                  );
+                  const votedRemove = Boolean(
+                    currentUser && pendingRemoval?.approvals.includes(currentUser.uid)
+                  );
+                  const votedKeep = Boolean(
+                    currentUser && pendingRemoval?.rejections.includes(currentUser.uid)
+                  );
+
+                  return (
+                    <div
+                      key={m.uid}
+                      className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] hover:border-[#D4AF37]/60 p-4 flex flex-col justify-between gap-3 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openUserProfile(m.uid, m)}
+                        className="flex items-center gap-3 text-left bg-transparent border-0 p-0 cursor-pointer w-full"
+                      >
+                        {m.photoURL ? (
+                          <img
+                            src={m.photoURL}
+                            alt={m.displayName}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-full object-cover border border-[#D4AF37]/40 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-full bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37] flex items-center justify-center font-cinzel font-bold text-sm shrink-0">
+                            {m.displayName.slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold text-stone-900 dark:text-stone-100 truncate hover:underline">
+                            {m.displayName}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#9A740B] dark:text-[#D4AF37] truncate">
+                            {m.universalId || generateUniversalId(m.uid)}
+                          </div>
+                          <div className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                            {[m.countryName, m.cityName, m.districtName, m.familyName]
+                              .filter(Boolean)
+                              .join(' · ') || 'Global Citizen'}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100 dark:border-stone-800/80">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                            status.active
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                              : 'border-stone-300 dark:border-stone-700 bg-stone-100 dark:bg-stone-800/70 text-stone-600 dark:text-stone-300'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              status.active ? 'bg-emerald-500' : 'bg-stone-400'
+                            }`}
+                          />
+                          {status.statusLabel} · {status.detail}
+                        </span>
+
+                        {canVoteRemoval && activeJurisdiction && currentUser && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {pendingRemoval ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={familyBusy}
+                                  onClick={async () => {
+                                    setFamilyBusy(true);
+                                    try {
+                                      await voteFamilyRemovalRequest({
+                                        request: pendingRemoval,
+                                        voter: currentUser,
+                                        approveRemoval: true,
+                                        activeFamilyMemberUids: activeFamilyVoterUids,
+                                      });
+                                    } finally {
+                                      setFamilyBusy(false);
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                    votedRemove
+                                      ? 'bg-red-600 text-white'
+                                      : 'border border-red-500/40 text-red-700 dark:text-red-300 hover:bg-red-500/10'
+                                  }`}
+                                >
+                                  <UserMinus className="w-3 h-3" />
+                                  Remove ({pendingRemoval.approvals.length}/{removalThreshold})
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={familyBusy}
+                                  onClick={async () => {
+                                    setFamilyBusy(true);
+                                    try {
+                                      await voteFamilyRemovalRequest({
+                                        request: pendingRemoval,
+                                        voter: currentUser,
+                                        approveRemoval: false,
+                                        activeFamilyMemberUids: activeFamilyVoterUids,
+                                      });
+                                    } finally {
+                                      setFamilyBusy(false);
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                    votedKeep
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+                                  }`}
+                                >
+                                  Keep ({pendingRemoval.rejections.length})
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={familyBusy}
+                                onClick={async () => {
+                                  setFamilyBusy(true);
+                                  try {
+                                    await requestRemoveFamilyMember({
+                                      family: activeJurisdiction,
+                                      targetMember: m,
+                                      actor: currentUser,
+                                      activeFamilyMemberUids: activeFamilyVoterUids,
+                                    });
+                                  } finally {
+                                    setFamilyBusy(false);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-500/40 text-red-700 dark:text-red-300 hover:bg-red-500/10 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <UserMinus className="w-3 h-3" />
+                                Propose Removal
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
     </div>
   );

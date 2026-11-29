@@ -21,6 +21,7 @@ import { GovernanceLevel, LEVEL_ORDER, LEVEL_SPECS } from '../types/governance';
 import { MAP_PIN_LEGEND } from './WorldGovernanceMap';
 
 interface PlatformGuideViewProps {
+  aliradaPoints?: number;
   onNavigateMap: () => void;
   onNavigateProfile: () => void;
   onNavigateDirector: () => void;
@@ -71,6 +72,7 @@ const QUICK_START_STEPS = [
 ];
 
 export function PlatformGuideView({
+  aliradaPoints = 60,
   onNavigateMap,
   onNavigateProfile,
   onNavigateDirector,
@@ -305,7 +307,7 @@ export function PlatformGuideView({
             <span>Elections, Alirada C2P &amp; Universal ID</span>
           </div>
           <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
-            Running as a Level Leader requires a 60 pts Alirada C2P contribution to prevent spam and verify commitment. Voters can switch their choice at any time, and your Universal ID (<span className="font-mono text-[#9A740B] dark:text-[#D4AF37]">ALS-XXXX-XXXX</span>) stays permanently attached to your civic record.
+            Running as a Level Leader requires a {aliradaPoints} pts Alirada C2P contribution to prevent spam and verify commitment. Voters can switch their choice at any time, and your Universal ID (<span className="font-mono text-[#9A740B] dark:text-[#D4AF37]">ALS-XXXX-XXXX</span>) stays permanently attached to your civic record. Existing Family groups also require majority acceptance (&gt;50% of current members) before new citizens can join, and Global Court Members hold highest oversight authority over the elected Admin Panel Leader and delegates.
           </p>
         </div>
       </section>
