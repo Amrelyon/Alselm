@@ -37,6 +37,7 @@ import {
   Proposal,
   ProposalComment,
   ProposalKind,
+  TreasuryFunding,
   UserModerationRecord,
   UserProfile,
   UserReport,
@@ -208,6 +209,7 @@ export async function updateUserProfile(
       | 'districtName'
       | 'familyId'
       | 'familyName'
+      | 'aliradaUid'
     >
   >
 ): Promise<void> {
@@ -231,9 +233,27 @@ export async function updateUserProfile(
   if (updates.districtName !== undefined) payload.districtName = updates.districtName.slice(0, 120);
   if (updates.familyId !== undefined) payload.familyId = updates.familyId.slice(0, 128);
   if (updates.familyName !== undefined) payload.familyName = updates.familyName.slice(0, 120);
+  if (updates.aliradaUid !== undefined) payload.aliradaUid = updates.aliradaUid.trim().slice(0, 64);
 
   try {
     await updateDoc(userRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function saveMyAliradaUid(uid: string, aliradaUid: string): Promise<string> {
+  const cleaned = aliradaUid.trim().slice(0, 64);
+  if (!cleaned) {
+    throw new Error('Please enter your Alirada UID number.');
+  }
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      aliradaUid: cleaned,
+      lastActiveMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+    return cleaned;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
   }
@@ -742,6 +762,120 @@ export async function joinOrFundForce(params: {
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `forceMembers/${id}`);
+  }
+}
+
+export async function recordLeaderTreasuryFunding(params: {
+  level: GovernanceLevel;
+  scopeId: string;
+  scopeName: string;
+  leaderUid: string;
+  leaderName: string;
+  leaderPhoto?: string;
+  leaderAliradaUid?: string;
+  funder: UserProfile;
+  funderAliradaUid: string;
+  amountPts: number;
+  widgetCode: string;
+  transactionId: string;
+  orderNumber?: string;
+  note?: string;
+  existingForceMember?: ForceMember;
+}): Promise<TreasuryFunding> {
+  const cleanAmount = Math.max(1, Math.min(1000000, Math.round(Number(params.amountPts) || 1)));
+  const cleanFunderAliradaUid = (params.funderAliradaUid || params.funder.aliradaUid || '').trim().slice(0, 64);
+  if (!cleanFunderAliradaUid) {
+    throw new Error('Your Alirada UID is required before recording platform funding.');
+  }
+
+  const fundingId = makeId('tfund');
+  const paymentId = makeId('pay');
+  const forceMemberId = `${params.level}_${params.scopeId}_${params.funder.uid}`
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .slice(0, 260);
+
+  const fundingPayload: Record<string, unknown> = {
+    id: fundingId,
+    level: params.level,
+    scopeId: params.scopeId.slice(0, 128),
+    scopeName: params.scopeName.slice(0, 120),
+    leaderUid: params.leaderUid.slice(0, 128),
+    leaderName: params.leaderName.slice(0, 120),
+    funderUid: params.funder.uid,
+    funderName: params.funder.displayName.slice(0, 120),
+    funderAliradaUid: cleanFunderAliradaUid,
+    amountPts: cleanAmount,
+    currency: 'PTS',
+    widgetCode: params.widgetCode.trim().slice(0, 64),
+    transactionId: params.transactionId.trim().slice(0, 128),
+    status: 'COMPLETED',
+    createdAt: serverTimestamp(),
+  };
+  if (params.leaderPhoto) fundingPayload.leaderPhoto = params.leaderPhoto.slice(0, 1000);
+  if (params.leaderAliradaUid) {
+    fundingPayload.leaderAliradaUid = params.leaderAliradaUid.trim().slice(0, 64);
+  }
+  if (params.funder.photoURL) fundingPayload.funderPhoto = params.funder.photoURL.slice(0, 1000);
+  fundingPayload.funderUniversalId = (
+    params.funder.universalId || generateUniversalId(params.funder.uid)
+  ).slice(0, 32);
+  if (params.orderNumber) fundingPayload.orderNumber = params.orderNumber.trim().slice(0, 128);
+  if (params.note?.trim()) fundingPayload.note = params.note.trim().slice(0, 300);
+
+  const paymentPayload: Record<string, unknown> = {
+    id: paymentId,
+    uid: params.funder.uid,
+    provider: 'alirada',
+    purpose: 'force_funding',
+    level: params.level,
+    scopeId: params.scopeId.slice(0, 128),
+    amountUsd: cleanAmount,
+    currency: 'PTS',
+    orderId: params.transactionId.trim().slice(0, 128),
+    aliradaRefCode: params.widgetCode.trim().slice(0, 64),
+    externalOrderId: fundingId,
+    status: 'COMPLETED',
+    createdAt: serverTimestamp(),
+  };
+  if (params.orderNumber) {
+    paymentPayload.aliradaOrderNumber = params.orderNumber.trim().slice(0, 128);
+  }
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'treasuryFundings', fundingId), fundingPayload);
+  batch.set(doc(db, 'payments', paymentId), paymentPayload);
+
+  const forceRef = doc(db, 'forceMembers', forceMemberId);
+  if (params.existingForceMember) {
+    batch.update(forceRef, {
+      totalFundedUsd: (params.existingForceMember.totalFundedUsd || 0) + cleanAmount,
+      displayName: params.funder.displayName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const forcePayload: Record<string, unknown> = {
+      id: forceMemberId,
+      level: params.level,
+      scopeId: params.scopeId.slice(0, 128),
+      uid: params.funder.uid,
+      displayName: params.funder.displayName.slice(0, 120),
+      role: 'member',
+      totalFundedUsd: cleanAmount,
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.funder.photoURL) forcePayload.photoURL = params.funder.photoURL.slice(0, 1000);
+    batch.set(forceRef, forcePayload);
+  }
+
+  try {
+    await batch.commit();
+    return {
+      ...(fundingPayload as unknown as TreasuryFunding),
+      createdAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `treasuryFundings/${fundingId}`);
   }
 }
 
@@ -1951,12 +2085,14 @@ export async function saveAliradaPaymentConfig(params: {
   refCode: string;
   pointsAmount: number;
   previewToken: string;
+  quickPayWidgetCode?: string;
+  quickPayPreviewToken?: string;
   actor: UserProfile;
 }): Promise<void> {
   const ref = doc(db, 'platformSettings', 'alirada');
   try {
     const snap = await getDoc(ref);
-    const baseFields = {
+    const baseFields: Record<string, unknown> = {
       refCode: params.refCode.trim().slice(0, 64),
       pointsAmount: Math.max(1, Math.min(100000, Number(params.pointsAmount) || 60)),
       previewToken: params.previewToken.trim().slice(0, 4000),
@@ -1964,6 +2100,12 @@ export async function saveAliradaPaymentConfig(params: {
       updatedByName: params.actor.displayName.slice(0, 120),
       updatedAt: serverTimestamp(),
     };
+    if (params.quickPayWidgetCode?.trim()) {
+      baseFields.quickPayWidgetCode = params.quickPayWidgetCode.trim().slice(0, 64);
+    }
+    if (params.quickPayPreviewToken?.trim()) {
+      baseFields.quickPayPreviewToken = params.quickPayPreviewToken.trim().slice(0, 4000);
+    }
     if (snap.exists()) {
       await updateDoc(ref, baseFields);
     } else {

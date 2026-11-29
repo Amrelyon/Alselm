@@ -304,10 +304,10 @@ export function PlatformGuideView({
         <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-2.5">
           <div className="inline-flex items-center gap-2 text-sm font-cinzel font-semibold text-[#9A740B] dark:text-[#D4AF37]">
             <Vote className="w-4 h-4" />
-            <span>Elections, Alirada C2P &amp; Universal ID</span>
+            <span>Elections, Alirada UID &amp; Platform Funding</span>
           </div>
           <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
-            Running as a Level Leader requires a {aliradaPoints} pts Alirada C2P contribution to prevent spam and verify commitment. Voters can switch their choice at any time, and your Universal ID (<span className="font-mono text-[#9A740B] dark:text-[#D4AF37]">ALS-XXXX-XXXX</span>) stays permanently attached to your civic record. Existing Family groups also require majority acceptance (&gt;50% of current members) before new citizens can join, and Global Court Members hold highest oversight authority over the elected Admin Panel Leader and delegates.
+            Every citizen must add their Alirada UID number in Profile &amp; Belongings to pay or get paid on platform services. Running as a Level Leader requires a {aliradaPoints} pts Alirada C2P contribution, and the Platform Funding Service in each level&apos;s Force tab uses Alirada Quick-Pay to send funds to the elected Leader&apos;s Alirada UID and log funders in the Leader Treasury. Voters can switch their choice at any time, and existing Family groups require acceptance from most active members.
           </p>
         </div>
       </section>

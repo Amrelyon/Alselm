@@ -18,6 +18,7 @@
         "districtName": { "type": "string", "maxLength": 120 },
         "familyId": { "type": "string", "maxLength": 128 },
         "familyName": { "type": "string", "maxLength": 120 },
+        "aliradaUid": { "type": "string", "maxLength": 64 },
         "lastActiveMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -412,6 +413,8 @@
         "refCode": { "type": "string", "minLength": 2, "maxLength": 64 },
         "pointsAmount": { "type": "number" },
         "previewToken": { "type": "string", "minLength": 10, "maxLength": 4000 },
+        "quickPayWidgetCode": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "quickPayPreviewToken": { "type": "string", "minLength": 10, "maxLength": 4000 },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "updatedByName": { "type": "string", "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -501,6 +504,39 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "targetType", "targetId", "level", "scopeId", "version", "editorUid", "editorName", "previousSummary", "createdAt"]
+    },
+    "TreasuryFunding": {
+      "title": "TreasuryFunding",
+      "description": "Immutable Alirada Quick-Pay treasury contribution recorded under the target elected Leader and funder details.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "scopeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "leaderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "leaderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "leaderPhoto": { "type": "string", "maxLength": 1000 },
+        "leaderAliradaUid": { "type": "string", "maxLength": 64 },
+        "funderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "funderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "funderPhoto": { "type": "string", "maxLength": 1000 },
+        "funderUniversalId": { "type": "string", "maxLength": 32 },
+        "funderAliradaUid": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "amountPts": { "type": "number" },
+        "currency": { "type": "string", "enum": ["PTS"] },
+        "widgetCode": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "transactionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["COMPLETED"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "level", "scopeId", "scopeName", "leaderUid", "leaderName",
+        "funderUid", "funderName", "funderAliradaUid", "amountPts",
+        "currency", "widgetCode", "transactionId", "status", "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -591,6 +627,10 @@
     "/participationHistory/{historyId}": {
       "schema": { "$ref": "#/entities/ParticipationHistory" },
       "description": "Immutable append-only log of previous participation states before each edit."
+    },
+    "/treasuryFundings/{fundingId}": {
+      "schema": { "$ref": "#/entities/TreasuryFunding" },
+      "description": "Immutable treasury funding ledger grouped under elected Leaders via Alirada Quick-Pay."
     }
   }
 }

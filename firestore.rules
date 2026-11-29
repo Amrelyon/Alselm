@@ -154,7 +154,7 @@ service cloud.firestore {
           'uid', 'universalId', 'displayName', 'photoURL', 'bio',
           'countryId', 'countryName', 'cityId', 'cityName',
           'districtId', 'districtName', 'familyId', 'familyName',
-          'lastActiveMs', 'createdAt', 'updatedAt'
+          'aliradaUid', 'lastActiveMs', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && isValidId(data.uid)
         && (!('universalId' in data) || (data.universalId is string && data.universalId.size() >= 6 && data.universalId.size() <= 32 && data.universalId.matches('^ALS-[A-Z0-9\\-]+$')))
@@ -169,6 +169,7 @@ service cloud.firestore {
         && (!('districtName' in data) || (data.districtName is string && data.districtName.size() <= 120))
         && (!('familyId' in data) || (data.familyId is string && data.familyId.size() <= 128))
         && (!('familyName' in data) || (data.familyName is string && data.familyName.size() <= 120))
+        && (!('aliradaUid' in data) || (data.aliradaUid is string && data.aliradaUid.size() <= 64))
         && (!('lastActiveMs' in data) || (data.lastActiveMs is number && data.lastActiveMs >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -617,16 +618,55 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'refCode', 'pointsAmount', 'previewToken', 'updatedBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'refCode', 'pointsAmount', 'previewToken',
+          'quickPayWidgetCode', 'quickPayPreviewToken',
           'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
         ])
         && data.id == 'alirada'
         && data.refCode is string && data.refCode.size() >= 2 && data.refCode.size() <= 64
         && data.pointsAmount is number && data.pointsAmount >= 1 && data.pointsAmount <= 100000
         && data.previewToken is string && data.previewToken.size() >= 10 && data.previewToken.size() <= 4000
+        && (!('quickPayWidgetCode' in data) || (data.quickPayWidgetCode is string && data.quickPayWidgetCode.size() >= 2 && data.quickPayWidgetCode.size() <= 64))
+        && (!('quickPayPreviewToken' in data) || (data.quickPayPreviewToken is string && data.quickPayPreviewToken.size() >= 10 && data.quickPayPreviewToken.size() <= 4000))
         && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
         && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 120))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidTreasuryFunding(data) {
+      return data.keys().hasAll([
+          'id', 'level', 'scopeId', 'scopeName', 'leaderUid', 'leaderName',
+          'funderUid', 'funderName', 'funderAliradaUid', 'amountPts',
+          'currency', 'widgetCode', 'transactionId', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'level', 'scopeId', 'scopeName', 'leaderUid', 'leaderName',
+          'leaderPhoto', 'leaderAliradaUid', 'funderUid', 'funderName',
+          'funderPhoto', 'funderUniversalId', 'funderAliradaUid', 'amountPts',
+          'currency', 'widgetCode', 'transactionId', 'orderNumber', 'note',
+          'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && isValidId(data.leaderUid)
+        && data.leaderName is string && data.leaderName.size() >= 1 && data.leaderName.size() <= 120
+        && (!('leaderPhoto' in data) || (data.leaderPhoto is string && data.leaderPhoto.size() <= 1000))
+        && (!('leaderAliradaUid' in data) || (data.leaderAliradaUid is string && data.leaderAliradaUid.size() <= 64))
+        && data.funderUid is string && data.funderUid == request.auth.uid && isValidId(data.funderUid)
+        && data.funderName is string && data.funderName.size() >= 1 && data.funderName.size() <= 120
+        && (!('funderPhoto' in data) || (data.funderPhoto is string && data.funderPhoto.size() <= 1000))
+        && (!('funderUniversalId' in data) || (data.funderUniversalId is string && data.funderUniversalId.size() <= 32))
+        && data.funderAliradaUid is string && data.funderAliradaUid.size() >= 1 && data.funderAliradaUid.size() <= 64
+        && data.amountPts is number && data.amountPts >= 1 && data.amountPts <= 1000000
+        && data.currency == 'PTS'
+        && data.widgetCode is string && data.widgetCode.size() >= 2 && data.widgetCode.size() <= 64
+        && data.transactionId is string && data.transactionId.size() >= 1 && data.transactionId.size() <= 128
+        && (!('orderNumber' in data) || (data.orderNumber is string && data.orderNumber.size() <= 128))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && data.status == 'COMPLETED'
+        && data.createdAt is timestamp;
     }
 
     function isValidAdminDelegate(data) {
@@ -721,8 +761,9 @@ service cloud.firestore {
                 'displayName', 'photoURL', 'bio',
                 'countryId', 'countryName', 'cityId', 'cityName',
                 'districtId', 'districtName', 'familyId', 'familyName',
-                'lastActiveMs', 'updatedAt'
+                'aliradaUid', 'lastActiveMs', 'updatedAt'
               ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['aliradaUid', 'lastActiveMs', 'updatedAt']) ||
               (!('universalId' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['universalId', 'updatedAt'])) ||
               incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveMs', 'updatedAt'])
             )
@@ -1310,8 +1351,22 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'refCode', 'pointsAmount', 'previewToken', 'updatedBy', 'updatedByName', 'updatedAt'
+          'refCode', 'pointsAmount', 'previewToken',
+          'quickPayWidgetCode', 'quickPayPreviewToken',
+          'updatedBy', 'updatedByName', 'updatedAt'
         ]);
+    }
+
+    // Leader Treasury Fundings (Public Ledger under Elected Leaders via Alirada Quick-Pay)
+    match /treasuryFundings/{fundingId} {
+      allow get: if isValidId(fundingId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(fundingId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(incoming().scopeId)
+        && isValidTreasuryFunding(incoming())
+        && incoming().id == fundingId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // Admin Delegates (Created by Approved Admin Lead / Global Court; Approved or Rejected ONLY by Global Court Member)

@@ -38,6 +38,7 @@ import {
   syncGlobalCourtSeat,
   updateModerationReportStatus,
 } from '../lib/governanceService';
+import { ALIRADA_QUICKPAY_CONFIG } from '../lib/alirada';
 import { generateUniversalId } from '../lib/universalId';
 import {
   AdminDelegateRecord,
@@ -150,6 +151,12 @@ export function AdminPanelView({
   const [sdkPoints, setSdkPoints] = useState(String(aliradaConfig.pointsAmount));
   const [sdkRefCode, setSdkRefCode] = useState(aliradaConfig.refCode);
   const [sdkPreviewToken, setSdkPreviewToken] = useState(aliradaConfig.previewToken);
+  const [sdkQuickPayCode, setSdkQuickPayCode] = useState(
+    aliradaConfig.quickPayWidgetCode || ALIRADA_QUICKPAY_CONFIG.widgetCode
+  );
+  const [sdkQuickPayToken, setSdkQuickPayToken] = useState(
+    aliradaConfig.quickPayPreviewToken || ALIRADA_QUICKPAY_CONFIG.previewToken
+  );
 
   // Admin Lead Candidacy & Delegation state
   const [adminManifesto, setAdminManifesto] = useState('');
@@ -168,7 +175,15 @@ export function AdminPanelView({
     setSdkPoints(String(aliradaConfig.pointsAmount));
     setSdkRefCode(aliradaConfig.refCode);
     setSdkPreviewToken(aliradaConfig.previewToken);
-  }, [aliradaConfig.pointsAmount, aliradaConfig.refCode, aliradaConfig.previewToken]);
+    setSdkQuickPayCode(aliradaConfig.quickPayWidgetCode || ALIRADA_QUICKPAY_CONFIG.widgetCode);
+    setSdkQuickPayToken(aliradaConfig.quickPayPreviewToken || ALIRADA_QUICKPAY_CONFIG.previewToken);
+  }, [
+    aliradaConfig.pointsAmount,
+    aliradaConfig.refCode,
+    aliradaConfig.previewToken,
+    aliradaConfig.quickPayWidgetCode,
+    aliradaConfig.quickPayPreviewToken,
+  ]);
 
   // Compute Admin Lead Election state
   const adminCandidates = candidates.filter((c) => c.targetType === 'admin_lead');
@@ -327,9 +342,11 @@ export function AdminPanelView({
         refCode: sdkRefCode,
         pointsAmount: Number(sdkPoints) || 60,
         previewToken: sdkPreviewToken,
+        quickPayWidgetCode: sdkQuickPayCode,
+        quickPayPreviewToken: sdkQuickPayToken,
         actor: currentUser,
       });
-      showNotice('success', 'Alirada C2P SDK settings saved and active platform-wide.');
+      showNotice('success', 'Alirada C2P & Quick-Pay SDK settings saved and active platform-wide.');
     } catch (err) {
       showNotice('error', err instanceof Error ? err.message : 'Failed to save payment settings.');
     } finally {
@@ -1204,10 +1221,52 @@ export function AdminPanelView({
             />
           </div>
 
+          <div className="pt-4 border-t border-stone-200 dark:border-stone-800 space-y-4">
+            <div>
+              <div className="text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                Platform Funding Service — Alirada Quick-Pay Widget
+              </div>
+              <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                Used in each level&apos;s Force &amp; Leader Treasury service so citizens fund the elected Leader&apos;s Alirada UID via <span className="font-mono">window.AliradaPayWidget.open(...)</span>.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Quick-Pay Widget Code
+                </label>
+                <input
+                  type="text"
+                  required
+                  disabled={!canManagePayments}
+                  value={sdkQuickPayCode}
+                  onChange={(e) => setSdkQuickPayCode(e.target.value)}
+                  placeholder="GPW-MJKG-3542"
+                  className="w-full px-3.5 py-2 text-sm font-mono rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 disabled:opacity-60"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Quick-Pay Preview Token
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  disabled={!canManagePayments}
+                  value={sdkQuickPayToken}
+                  onChange={(e) => setSdkQuickPayToken(e.target.value)}
+                  className="w-full px-3.5 py-2 text-xs font-mono rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 disabled:opacity-60"
+                />
+              </div>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-stone-200 dark:border-stone-800 text-xs text-stone-500 dark:text-stone-400">
             <span>
               Live Config: <strong className="font-mono text-stone-800 dark:text-stone-200">{aliradaConfig.pointsAmount} PTS</strong> ·{' '}
-              <strong className="font-mono text-stone-800 dark:text-stone-200">{aliradaConfig.refCode}</strong>
+              <strong className="font-mono text-stone-800 dark:text-stone-200">{aliradaConfig.refCode}</strong> ·{' '}
+              Quick-Pay: <strong className="font-mono text-stone-800 dark:text-stone-200">{aliradaConfig.quickPayWidgetCode || ALIRADA_QUICKPAY_CONFIG.widgetCode}</strong>
               {aliradaConfig.updatedByName ? ` · Updated by ${aliradaConfig.updatedByName}` : ''}
             </span>
             {canManagePayments && (

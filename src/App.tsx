@@ -13,6 +13,8 @@ import {
   Map as MapIcon,
   MapPin,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Shield,
   ShieldAlert,
   Sun,
@@ -72,6 +74,7 @@ import {
   Proposal,
   SEED_ENTITIES,
   SEED_JURISDICTIONS,
+  TreasuryFunding,
   UserModerationRecord,
   UserProfile,
   UserReport,
@@ -127,10 +130,26 @@ export default function App() {
   const [adminLeadApprovals, setAdminLeadApprovals] = useState<AdminLeadApprovalRecord[]>([]);
   const [globalCourtSeats, setGlobalCourtSeats] = useState<GlobalCourtSeatRecord[]>([]);
   const [participationHistory, setParticipationHistory] = useState<ParticipationHistoryEntry[]>([]);
+  const [treasuryFundings, setTreasuryFundings] = useState<TreasuryFunding[]>([]);
 
   const [route, setRoute] = useState<ActiveRoute>({ view: 'map' });
   const [createEntityOpen, setCreateEntityOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<'levels' | 'translate' | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('alselm_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('alselm_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [sidebarCollapsed]);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -303,6 +322,25 @@ export default function App() {
           setParticipationHistory(list);
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'participationHistory')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'treasuryFundings'), where('level', 'in', ALL_LEVELS)),
+        (snap) => {
+          const toMs = (ts: unknown) => {
+            if (ts && typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
+              return (ts as { toMillis: () => number }).toMillis();
+            }
+            const parsed = Date.parse(String(ts || ''));
+            return Number.isFinite(parsed) ? parsed : 0;
+          };
+          const list = snap.docs.map((d) => d.data() as TreasuryFunding);
+          list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
+          setTreasuryFundings(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'treasuryFundings')
       )
     );
 
@@ -664,61 +702,102 @@ export default function App() {
       >
         <div className="min-h-[100dvh] flex flex-col md:flex-row overflow-x-clip bg-[#FAF9F5] dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100">
           {/* Desktop Sidebar */}
-          <aside className="hidden md:flex md:w-64 lg:w-72 md:flex-col md:fixed md:inset-y-0 border-r border-stone-200 dark:border-stone-800/90 bg-white dark:bg-[#10131B] z-30">
-          <div className="p-5 border-b border-stone-200 dark:border-stone-800/90 flex items-center justify-between">
+          <aside
+            className={`hidden md:flex ${
+              sidebarCollapsed ? 'md:w-[76px]' : 'md:w-64 lg:w-72'
+            } transition-[width] duration-200 md:flex-col md:fixed md:inset-y-0 border-r border-stone-200 dark:border-stone-800/90 bg-white dark:bg-[#10131B] z-30`}
+          >
+          <div
+            className={`border-b border-stone-200 dark:border-stone-800/90 flex items-center ${
+              sidebarCollapsed ? 'p-3 flex-col gap-2' : 'p-5 justify-between gap-2'
+            }`}
+          >
             <button
               type="button"
               onClick={() => setRoute({ view: 'map' })}
-              className="cursor-pointer bg-transparent border-0 p-0"
+              title="Alselm — Sovereign Map"
+              className="cursor-pointer bg-transparent border-0 p-0 shrink-0"
             >
-              <BrandMark size="md" />
+              <BrandMark size={sidebarCollapsed ? 'sm' : 'md'} showText={!sidebarCollapsed} />
             </button>
-            <button
-              type="button"
-              onClick={() => setDarkMode((d) => !d)}
-              aria-label="Toggle dark and light theme"
-              className="p-2 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-[#D4AF37] hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer"
-            >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
+            <div className={`flex items-center gap-1.5 ${sidebarCollapsed ? 'flex-col' : 'shrink-0'}`}>
+              {!sidebarCollapsed && (
+                <button
+                  type="button"
+                  onClick={() => setDarkMode((d) => !d)}
+                  aria-label="Toggle dark and light theme"
+                  title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                  className="p-2 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-[#D4AF37] hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer"
+                >
+                  {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((c) => !c)}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                aria-expanded={!sidebarCollapsed}
+                title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                className="p-2 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300 hover:text-[#9A740B] dark:hover:text-[#D4AF37] hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors cursor-pointer"
+              >
+                {sidebarCollapsed ? (
+                  <PanelLeftOpen className="w-4 h-4" />
+                ) : (
+                  <PanelLeftClose className="w-4 h-4" />
+                )}
+              </button>
+            </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-6">
+          <div className={`flex-1 overflow-y-auto space-y-5 ${sidebarCollapsed ? 'p-2.5' : 'p-4 space-y-6'}`}>
             {/* Primary Navigation */}
             <nav className="space-y-1">
-              <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
-                Platform
-              </div>
+              {!sidebarCollapsed && (
+                <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
+                  Platform
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setRoute({ view: 'map' })}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                title="World Courts & Entities"
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
+                } rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                   route.view === 'map'
                     ? 'bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
                     : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60'
                 }`}
               >
                 <MapIcon className="w-4 h-4 shrink-0" />
-                <span className="truncate">World Courts &amp; Entities</span>
+                {!sidebarCollapsed && <span className="truncate">World Courts &amp; Entities</span>}
               </button>
 
               <button
                 type="button"
                 onClick={() => setRoute({ view: 'director' })}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                title="Participation Director"
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
+                } rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                   route.view === 'director'
                     ? 'bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
                     : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60'
                 }`}
               >
                 <Compass className="w-4 h-4 shrink-0" />
-                <span className="truncate">Participation Director</span>
+                {!sidebarCollapsed && <span className="truncate">Participation Director</span>}
               </button>
 
               <button
                 type="button"
                 onClick={() => setRoute({ view: 'notifications' })}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                title={
+                  unreadNotifCount > 0 ? `Notifications (${unreadNotifCount})` : 'Notifications'
+                }
+                className={`relative w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between gap-2 px-3 py-2'
+                } rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                   route.view === 'notifications'
                     ? 'bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
                     : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60'
@@ -726,45 +805,57 @@ export default function App() {
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Bell className="w-4 h-4 shrink-0" />
-                  <span>Notifications</span>
+                  {!sidebarCollapsed && <span>Notifications</span>}
                 </span>
-                {unreadNotifCount > 0 && (
-                  <span className="font-mono text-xs font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
-                    {unreadNotifCount}
-                  </span>
-                )}
+                {unreadNotifCount > 0 &&
+                  (sidebarCollapsed ? (
+                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#D4AF37]" />
+                  ) : (
+                    <span className="font-mono text-xs font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                      {unreadNotifCount}
+                    </span>
+                  ))}
               </button>
 
               <button
                 type="button"
                 onClick={() => setRoute({ view: 'profile' })}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                title="Profile & Belongings"
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
+                } rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                   route.view === 'profile'
                     ? 'bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
                     : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60'
                 }`}
               >
                 <Users className="w-4 h-4 shrink-0" />
-                <span className="truncate">Profile &amp; Belongings</span>
+                {!sidebarCollapsed && <span className="truncate">Profile &amp; Belongings</span>}
               </button>
 
               <button
                 type="button"
                 onClick={() => setRoute({ view: 'guide' })}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                title="Platform Guide"
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
+                } rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                   route.view === 'guide'
                     ? 'bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
                     : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60'
                 }`}
               >
                 <BookOpen className="w-4 h-4 shrink-0" />
-                <span className="truncate">Platform Guide</span>
+                {!sidebarCollapsed && <span className="truncate">Platform Guide</span>}
               </button>
 
               <button
                 type="button"
                 onClick={() => setRoute({ view: 'admin' })}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                title={openReportCount > 0 ? `Admin Panel (${openReportCount} open)` : 'Admin Panel'}
+                className={`relative w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between gap-2 px-3 py-2'
+                } rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                   route.view === 'admin'
                     ? 'bg-[#D4AF37]/15 text-[#9A740B] dark:text-[#D4AF37]'
                     : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60'
@@ -772,21 +863,26 @@ export default function App() {
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Shield className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Admin Panel</span>
+                  {!sidebarCollapsed && <span className="truncate">Admin Panel</span>}
                 </span>
-                {openReportCount > 0 && (
-                  <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                    {openReportCount}
-                  </span>
-                )}
+                {openReportCount > 0 &&
+                  (sidebarCollapsed ? (
+                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500" />
+                  ) : (
+                    <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                      {openReportCount}
+                    </span>
+                  ))}
               </button>
             </nav>
 
             {/* 5 Governance Levels */}
             <nav className="space-y-1">
-              <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
-                Five Governance Levels
-              </div>
+              {!sidebarCollapsed && (
+                <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
+                  Five Governance Levels
+                </div>
+              )}
               {LEVEL_ORDER.map((lvl) => {
                 const Icon = LEVEL_ICONS[lvl];
                 const isActive = route.view === 'level' && route.level === lvl;
@@ -795,7 +891,10 @@ export default function App() {
                     key={lvl}
                     type="button"
                     onClick={() => navigateToLevel(lvl)}
-                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    title={`${LEVEL_SPECS[lvl].label} (Tier ${LEVEL_SPECS[lvl].rank})`}
+                    className={`w-full flex items-center ${
+                      sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between gap-2 px-3 py-2'
+                    } rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                       isActive
                         ? 'bg-[#D4AF37] text-stone-950 font-semibold'
                         : 'text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60'
@@ -803,32 +902,60 @@ export default function App() {
                   >
                     <span className="flex items-center gap-2.5 truncate">
                       <Icon className="w-4 h-4 shrink-0" />
-                      <span>{LEVEL_SPECS[lvl].label}</span>
+                      {!sidebarCollapsed && <span>{LEVEL_SPECS[lvl].label}</span>}
                     </span>
-                    <span className="font-mono text-[11px] opacity-70">
-                      {LEVEL_SPECS[lvl].rank}
-                    </span>
+                    {!sidebarCollapsed && (
+                      <span className="font-mono text-[11px] opacity-70">
+                        {LEVEL_SPECS[lvl].rank}
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </nav>
 
-            {/* Google Page Translator */}
+            {/* Google Page Translator (keep mounted in DOM when collapsed to avoid removeChild issues) */}
             <div className="pt-2 border-t border-stone-200 dark:border-stone-800/90 space-y-2">
-              <div className="text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
-                Google Translator
+              {sidebarCollapsed && (
+                <div className="flex flex-col items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSidebarCollapsed(false)}
+                    title="Expand sidebar for Google Translator"
+                    className="w-full flex items-center justify-center p-2.5 rounded-lg text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800/60 transition-colors cursor-pointer"
+                  >
+                    <Globe className="w-4 h-4 shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDarkMode((d) => !d)}
+                    aria-label="Toggle dark and light theme"
+                    title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                    className="w-full flex items-center justify-center p-2.5 rounded-lg text-stone-600 dark:text-[#D4AF37] hover:bg-stone-100 dark:hover:bg-stone-800/60 transition-colors cursor-pointer"
+                  >
+                    {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                  </button>
+                </div>
+              )}
+              <div className={sidebarCollapsed ? 'hidden' : 'space-y-2'}>
+                <div className="text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
+                  Google Translator
+                </div>
+                <GoogleTranslator />
               </div>
-              <GoogleTranslator />
             </div>
           </div>
 
           {/* Account Footer */}
-          <div className="p-4 border-t border-stone-200 dark:border-stone-800/90">
+          <div className={`${sidebarCollapsed ? 'p-2.5' : 'p-4'} border-t border-stone-200 dark:border-stone-800/90`}>
             {userProfile ? (
               <button
                 type="button"
                 onClick={() => setRoute({ view: 'profile' })}
-                className="w-full flex items-center gap-3 text-left p-2 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800/60 transition-colors cursor-pointer"
+                title={`${userProfile.displayName} (${userProfile.universalId || generateUniversalId(userProfile.uid)})`}
+                className={`w-full flex items-center ${
+                  sidebarCollapsed ? 'justify-center p-1.5' : 'gap-3 text-left p-2'
+                } rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800/60 transition-colors cursor-pointer`}
               >
                 {userProfile.photoURL ? (
                   <img
@@ -842,32 +969,41 @@ export default function App() {
                     {userProfile.displayName.slice(0, 1).toUpperCase()}
                   </div>
                 )}
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
-                    {userProfile.displayName}
+                {!sidebarCollapsed && (
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">
+                      {userProfile.displayName}
+                    </div>
+                    <div className="text-[10px] font-mono text-[#9A740B] dark:text-[#D4AF37] truncate notranslate" translate="no">
+                      {userProfile.universalId || generateUniversalId(userProfile.uid)}
+                    </div>
+                    <div className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                      {userProfile.countryName || 'Select Country'}
+                    </div>
                   </div>
-                  <div className="text-[10px] font-mono text-[#9A740B] dark:text-[#D4AF37] truncate notranslate" translate="no">
-                    {userProfile.universalId || generateUniversalId(userProfile.uid)}
-                  </div>
-                  <div className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
-                    {userProfile.countryName || 'Select Country'}
-                  </div>
-                </div>
+                )}
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handleSignIn}
-                className="w-full py-2.5 px-4 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs transition-colors cursor-pointer"
+                title="Sign in with Google"
+                className={`w-full flex items-center justify-center ${
+                  sidebarCollapsed ? 'p-2.5' : 'py-2.5 px-4'
+                } rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs transition-colors cursor-pointer`}
               >
-                Sign in with Google
+                {sidebarCollapsed ? <UserIcon className="w-4 h-4" /> : 'Sign in with Google'}
               </button>
             )}
           </div>
         </aside>
 
         {/* Main Content Area */}
-        <div className="flex-1 min-w-0 md:pl-64 lg:pl-72 flex flex-col min-h-[100dvh] pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0">
+        <div
+          className={`flex-1 min-w-0 ${
+            sidebarCollapsed ? 'md:pl-[76px]' : 'md:pl-64 lg:pl-72'
+          } transition-[padding] duration-200 flex flex-col min-h-[100dvh] pb-[calc(3.75rem+env(safe-area-inset-bottom))] md:pb-0`}
+        >
           {/* Maps Quota Defense Banner (Case A Demo Key) */}
           {mapsQuotaExceeded && (
             <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
@@ -992,8 +1128,21 @@ export default function App() {
 
           {/* Desktop Top Utility Bar */}
           <header className="hidden md:flex items-center justify-between gap-6 px-8 py-3.5 border-b border-stone-200 dark:border-stone-800/90 bg-white/75 dark:bg-[#10131B]/75 backdrop-blur-sm sticky top-0 z-20">
-            <div className="text-sm font-medium text-stone-600 dark:text-stone-300 whitespace-nowrap truncate">
-              <span key={route.view}>
+            <div className="flex items-center gap-3 min-w-0 text-sm font-medium text-stone-600 dark:text-stone-300 whitespace-nowrap">
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((c) => !c)}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                className="p-1.5 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors shrink-0 cursor-pointer"
+              >
+                {sidebarCollapsed ? (
+                  <PanelLeftOpen className="w-4 h-4" />
+                ) : (
+                  <PanelLeftClose className="w-4 h-4" />
+                )}
+              </button>
+              <span key={route.view} className="truncate">
                 {route.view === 'map' && 'Interactive World Map of Courts & Entities'}
                 {route.view === 'director' && 'Member Participation Director'}
                 {route.view === 'guide' && 'Platform Guide — How Alselm Works'}
@@ -1246,8 +1395,10 @@ export default function App() {
                 blockedGroupIds={blockedGroupIds}
                 isUserRestricted={myModerationState.restricted}
                 participationHistory={participationHistory}
+                treasuryFundings={treasuryFundings}
                 onEnterEntity={(ent) => setRoute({ view: 'entity', entityId: ent.id })}
                 onOpenCreateEntity={() => setCreateEntityOpen(true)}
+                onNavigateProfile={() => setRoute({ view: 'profile' })}
                 onSignIn={handleSignIn}
               />
             )}

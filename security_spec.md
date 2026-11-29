@@ -12,6 +12,7 @@
 9. **Moderation & Group Block Enforcement**: Blocked or actively frozen users (`/userModeration/{uid}`) are denied creating content or voting, and blocked jurisdictions/entities (`/blockedGroups/{groupId}`) reject new proposals and entity joins.
 10. **Atomic Active-Member Family Removal**: Removing an existing member from `/users/{targetUid}` (`familyId = ''`, `familyName = ''`) by a fellow Family member is permitted ONLY when an atomic `getAfter(/familyRemovalRequests/{familyId}_{targetUid}).status == 'removed'` record exists in the same batch.
 11. **Immutable Participation Edit History**: Any content edit to `/proposals/{proposalId}`, `/proposals/{proposalId}/comments/{commentId}`, `/candidates/{candidateId}`, or `/entities/{entityId}` MUST atomically increment `editCount` and create an append-only `/participationHistory/{historyId}` snapshot whose `previousTitle`/`previousSummary`/`previousSteps`/`previousBallotOptions` match the pre-edit document state via `get()`, and `participationHistory` updates/deletes are strictly forbidden.
+12. **Immutable Leader Treasury Ledger**: `/treasuryFundings/{fundingId}` entries require `funderUid == request.auth.uid`, a non-empty `funderAliradaUid`, positive `amountPts >= 1`, `createdAt == request.time`, and forbid client updates or deletes.
 
 ## 2. Dirty Dozen Adversarial Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated Write**: Writing to `/proposals/p1` with `request.auth == null`.
@@ -30,3 +31,4 @@
 14. **Self-Approving Admin Delegate**: Delegate or regular user setting `adminDelegates/u2.globalCourtStatus = "approved"` without Global Court Member credentials.
 15. **Unauthorized Family Removal Bypass**: Non-member or fellow member clearing `users/u1.familyId` without an atomic `familyRemovalRequests/{familyId}_u1` transitioning to `status: "removed"`.
 16. **Edit Without History or History Tampering**: Author editing `/proposals/p1` without an atomic `/participationHistory/{historyId}` entry matching pre-edit values, or attempting to update/delete an existing `/participationHistory/{historyId}` entry.
+17. **Treasury Ledger Spoofing**: Creating `/treasuryFundings/fund1` with `funderUid != request.auth.uid`, empty `funderAliradaUid`, or `amountPts <= 0`, or attempting to modify/delete an existing treasury entry.

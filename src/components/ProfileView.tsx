@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
-import { Check, CheckCircle2, Compass, Copy, Fingerprint, Globe2, Lock, LogOut, MapPin, Receipt, Save, Shield, User, UserMinus, Users, XCircle } from 'lucide-react';
+import { Check, CheckCircle2, Compass, Copy, Fingerprint, Globe2, Lock, LogOut, MapPin, Receipt, Save, Shield, User, UserMinus, Users, Wallet, XCircle } from 'lucide-react';
 import { fallbackBoundsForLevel, isPointInBounds, normalizeBoundsLiteral } from '../lib/geoUtils';
 import {
   completeApprovedFamilyJoin,
@@ -66,6 +66,7 @@ export function ProfileView({
   const [displayName, setDisplayName] = useState(userProfile?.displayName || '');
   const [photoURL, setPhotoURL] = useState(userProfile?.photoURL || '');
   const [bio, setBio] = useState(userProfile?.bio || '');
+  const [aliradaUid, setAliradaUid] = useState(userProfile?.aliradaUid || '');
   const [countryId, setCountryId] = useState(userProfile?.countryId || '');
   const [cityId, setCityId] = useState(userProfile?.cityId || '');
   const [districtId, setDistrictId] = useState(userProfile?.districtId || '');
@@ -75,6 +76,7 @@ export function ProfileView({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [copiedUniversalId, setCopiedUniversalId] = useState(false);
+  const [copiedAliradaUid, setCopiedAliradaUid] = useState(false);
   const [mapNotice, setMapNotice] = useState<string | null>(null);
 
   // Sync form state when user signs in or switches accounts
@@ -83,11 +85,12 @@ export function ProfileView({
     setDisplayName(userProfile.displayName || '');
     setPhotoURL(userProfile.photoURL || '');
     setBio(userProfile.bio || '');
+    setAliradaUid(userProfile.aliradaUid || '');
     setCountryId(userProfile.countryId || '');
     setCityId(userProfile.cityId || '');
     setDistrictId(userProfile.districtId || '');
     setFamilyId(userProfile.familyId || '');
-  }, [userProfile?.uid]);
+  }, [userProfile?.uid, userProfile?.aliradaUid]);
 
   if (!userProfile) {
     return (
@@ -117,12 +120,24 @@ export function ProfileView({
   }
 
   const universalId = userProfile.universalId || generateUniversalId(userProfile.uid);
+  const currentAliradaUid = (userProfile.aliradaUid || '').trim();
 
   const handleCopyUniversalId = async () => {
     try {
       await navigator.clipboard.writeText(universalId);
       setCopiedUniversalId(true);
       window.setTimeout(() => setCopiedUniversalId(false), 2000);
+    } catch {
+      // Clipboard API blocked
+    }
+  };
+
+  const handleCopyAliradaUid = async () => {
+    if (!currentAliradaUid) return;
+    try {
+      await navigator.clipboard.writeText(currentAliradaUid);
+      setCopiedAliradaUid(true);
+      window.setTimeout(() => setCopiedAliradaUid(false), 2000);
     } catch {
       // Clipboard API blocked
     }
@@ -289,6 +304,7 @@ export function ProfileView({
         displayName: displayName || userProfile.displayName,
         photoURL,
         bio,
+        aliradaUid: aliradaUid.trim(),
         countryId: cObj?.id || '',
         countryName: cObj?.name || '',
         cityId: ciObj?.id || '',
@@ -561,21 +577,47 @@ export function ProfileView({
             <p className="text-xs text-stone-500 dark:text-stone-400">
               {userEmail || 'Verified Google Citizen'} · Level 5 Global Citizen
             </p>
-            <div className="mt-1.5 flex items-center gap-2 text-xs">
-              <Fingerprint className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span className="text-stone-500 dark:text-stone-400">Universal ID:</span>
-              <span className="font-mono font-semibold tracking-wider text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
-                {universalId}
-              </span>
-              <button
-                type="button"
-                onClick={() => void handleCopyUniversalId()}
-                aria-label="Copy Universal ID"
-                className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] cursor-pointer"
-              >
-                {copiedUniversalId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                <span>{copiedUniversalId ? 'Copied' : 'Copy'}</span>
-              </button>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              <div className="flex items-center gap-2">
+                <Fingerprint className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span className="text-stone-500 dark:text-stone-400">Universal ID:</span>
+                <span className="font-mono font-semibold tracking-wider text-[#9A740B] dark:text-[#D4AF37] tabular-nums notranslate" translate="no">
+                  {universalId}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyUniversalId()}
+                  aria-label="Copy Universal ID"
+                  className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] cursor-pointer"
+                >
+                  {copiedUniversalId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedUniversalId ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <Wallet className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span className="text-stone-500 dark:text-stone-400">Alirada UID:</span>
+                {currentAliradaUid ? (
+                  <>
+                    <span className="font-mono font-semibold tracking-wider text-stone-800 dark:text-stone-200 tabular-nums notranslate" translate="no">
+                      {currentAliradaUid}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyAliradaUid()}
+                      aria-label="Copy Alirada UID"
+                      className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] cursor-pointer"
+                    >
+                      {copiedAliradaUid ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedAliradaUid ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </>
+                ) : (
+                  <span className="text-amber-700 dark:text-amber-400 font-medium">
+                    Not added yet (required to pay or get paid)
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -648,16 +690,33 @@ export function ProfileView({
 
             <div>
               <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
-                Civic Bio / Role Statement
+                Alirada UID Number (Required to Pay or Get Paid)
               </label>
-              <textarea
-                rows={2}
-                value={bio}
-                onChange={(e) => setBio(e.target.value)}
-                placeholder="Share your civic focus across your levels..."
-                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
+              <input
+                type="text"
+                value={aliradaUid}
+                onChange={(e) => setAliradaUid(e.target.value)}
+                placeholder="e.g. UID-1234"
+                maxLength={64}
+                className="w-full px-3.5 py-2 text-sm font-mono tracking-wider rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
               />
+              <p className="mt-1 text-[11px] text-stone-500 dark:text-stone-400">
+                Required to pay candidacy fees, fund leaders, or get paid as a leader via Alirada.
+              </p>
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
+              Civic Bio / Role Statement
+            </label>
+            <textarea
+              rows={2}
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              placeholder="Share your civic focus across your levels..."
+              className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
+            />
           </div>
         </div>
 
@@ -1204,17 +1263,17 @@ export function ProfileView({
         </div>
       )}
 
-      {/* Payment Receipts (Alirada C2P) */}
+      {/* Payment Receipts (Alirada C2P & Quick-Pay) */}
       <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-4">
         <div className="flex items-center gap-2">
           <Receipt className="w-4 h-4 text-[#D4AF37]" />
           <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
-            Candidacy Payment Receipts (Alirada)
+            Platform Payment Receipts (Alirada)
           </h3>
         </div>
         {payments.length === 0 ? (
           <p className="text-xs text-stone-500 dark:text-stone-400">
-            No payments recorded yet. Run as a leader candidate ({aliradaConfig.pointsAmount} pts via Alirada) to see your verified receipts here.
+            No payments recorded yet. Run as a leader candidate ({aliradaConfig.pointsAmount} pts via Alirada) or fund an elected leader&apos;s Force Treasury to see your verified receipts here.
           </p>
         ) : (
           <div className="divide-y divide-stone-200 dark:divide-stone-800">
@@ -1222,10 +1281,15 @@ export function ProfileView({
               <div key={p.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
                 <div>
                   <div className="font-medium text-stone-900 dark:text-stone-100">
-                    {p.purpose === 'candidacy_fee' ? 'Annual Leader Candidacy Fee' : 'Force Treasury Contribution'} · {p.level}
+                    {p.purpose === 'candidacy_fee'
+                      ? 'Annual Leader Candidacy Fee'
+                      : p.purpose === 'force_funding'
+                      ? 'Force / Leader Treasury Funding'
+                      : 'Platform Service Payment'}{' '}
+                    · {p.level}
                   </div>
                   <div className="text-xs font-mono text-stone-500 dark:text-stone-400">
-                    Alirada C2P Order: {p.aliradaOrderNumber || p.orderId || p.externalOrderId || p.id}
+                    Alirada Ref: {p.aliradaOrderNumber || p.orderId || p.externalOrderId || p.id}
                     {p.aliradaRefCode ? ` · ${p.aliradaRefCode}` : ''}
                   </div>
                 </div>

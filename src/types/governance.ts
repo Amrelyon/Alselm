@@ -53,6 +53,7 @@ export interface UserProfile {
   districtName?: string;
   familyId?: string;
   familyName?: string;
+  aliradaUid?: string;
   lastActiveMs?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -228,6 +229,30 @@ export interface ForceMember {
   updatedAt?: unknown;
 }
 
+export interface TreasuryFunding {
+  id: string;
+  level: GovernanceLevel;
+  scopeId: string;
+  scopeName: string;
+  leaderUid: string;
+  leaderName: string;
+  leaderPhoto?: string;
+  leaderAliradaUid?: string;
+  funderUid: string;
+  funderName: string;
+  funderPhoto?: string;
+  funderUniversalId?: string;
+  funderAliradaUid: string;
+  amountPts: number;
+  currency: 'PTS';
+  widgetCode: string;
+  transactionId: string;
+  orderNumber?: string;
+  note?: string;
+  status: 'COMPLETED';
+  createdAt?: unknown;
+}
+
 export interface PaymentRecord {
   id: string;
   uid: string;
@@ -329,6 +354,8 @@ export interface PlatformPaymentConfig {
   refCode: string;
   pointsAmount: number;
   previewToken: string;
+  quickPayWidgetCode?: string;
+  quickPayPreviewToken?: string;
   updatedBy: string;
   updatedByName?: string;
   createdAt?: unknown;

@@ -14,6 +14,7 @@ import {
   MapPin,
   ShieldAlert,
   ShieldCheck,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -144,6 +145,7 @@ export function UserProfileModalProvider({
 }: UserProfileModalProviderProps) {
   const [selectedTarget, setSelectedTarget] = useState<UserProfileFallback | null>(null);
   const [copiedId, setCopiedId] = useState(false);
+  const [copiedAliradaUid, setCopiedAliradaUid] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState<ModerationReportReason>('policy_violation');
   const [reportDetails, setReportDetails] = useState('');
@@ -159,6 +161,7 @@ export function UserProfileModalProvider({
       universalId: fallback?.universalId,
     });
     setCopiedId(false);
+    setCopiedAliradaUid(false);
     setReportOpen(false);
     setReportReason('policy_violation');
     setReportDetails('');
@@ -199,12 +202,25 @@ export function UserProfileModalProvider({
   const delegateRec = profileUid ? adminDelegates.find((d) => d.uid === profileUid) : undefined;
   const isApprovedDelegate = delegateRec?.globalCourtStatus === 'approved';
 
+  const profileAliradaUid = resolvedUser?.aliradaUid?.trim() || '';
+
   const handleCopyId = async () => {
     if (!universalId) return;
     try {
       await navigator.clipboard.writeText(universalId);
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
+  const handleCopyAliradaUid = async () => {
+    if (!profileAliradaUid) return;
+    try {
+      await navigator.clipboard.writeText(profileAliradaUid);
+      setCopiedAliradaUid(true);
+      setTimeout(() => setCopiedAliradaUid(false), 1800);
     } catch {
       // ignore clipboard restrictions
     }
@@ -287,6 +303,30 @@ export function UserProfileModalProvider({
                       {copiedId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
                       <span>{copiedId ? 'Copied' : 'Copy'}</span>
                     </button>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <Wallet className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                    <span className="text-stone-500 dark:text-stone-400 shrink-0">Alirada UID:</span>
+                    {profileAliradaUid ? (
+                      <>
+                        <span
+                          className="font-mono font-semibold text-stone-800 dark:text-stone-200 truncate notranslate"
+                          translate="no"
+                        >
+                          {profileAliradaUid}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyAliradaUid()}
+                          className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] cursor-pointer shrink-0"
+                        >
+                          {copiedAliradaUid ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedAliradaUid ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-stone-500 dark:text-stone-400">Not added yet</span>
+                    )}
                   </div>
                 </div>
               </div>
