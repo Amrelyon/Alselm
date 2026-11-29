@@ -13,6 +13,7 @@
 10. **Atomic Active-Member Family Removal**: Removing an existing member from `/users/{targetUid}` (`familyId = ''`, `familyName = ''`) by a fellow Family member is permitted ONLY when an atomic `getAfter(/familyRemovalRequests/{familyId}_{targetUid}).status == 'removed'` record exists in the same batch.
 11. **Immutable Participation Edit History**: Any content edit to `/proposals/{proposalId}`, `/proposals/{proposalId}/comments/{commentId}`, `/candidates/{candidateId}`, or `/entities/{entityId}` MUST atomically increment `editCount` and create an append-only `/participationHistory/{historyId}` snapshot whose `previousTitle`/`previousSummary`/`previousSteps`/`previousBallotOptions` match the pre-edit document state via `get()`, and `participationHistory` updates/deletes are strictly forbidden.
 12. **Immutable Leader Treasury Ledger**: `/treasuryFundings/{fundingId}` entries require `funderUid == request.auth.uid`, a non-empty `funderAliradaUid`, positive `amountPts >= 1`, `createdAt == request.time`, and forbid client updates or deletes.
+13. **Elected-Leader Treasury Trigger & Cause Allocation Governance**: Writing `/leaderTreasuryConfigs/{configId}` requires verified election proof (`isElectedLeaderProof` against `/candidates` and `/votes` matching `request.auth.uid`) or `isAdmin()`, preventing non-leaders from hijacking Target UID triggers or cause percentage splits while keeping allocations publicly readable.
 
 ## 2. Dirty Dozen Adversarial Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated Write**: Writing to `/proposals/p1` with `request.auth == null`.
@@ -32,3 +33,4 @@
 15. **Unauthorized Family Removal Bypass**: Non-member or fellow member clearing `users/u1.familyId` without an atomic `familyRemovalRequests/{familyId}_u1` transitioning to `status: "removed"`.
 16. **Edit Without History or History Tampering**: Author editing `/proposals/p1` without an atomic `/participationHistory/{historyId}` entry matching pre-edit values, or attempting to update/delete an existing `/participationHistory/{historyId}` entry.
 17. **Treasury Ledger Spoofing**: Creating `/treasuryFundings/fund1` with `funderUid != request.auth.uid`, empty `funderAliradaUid`, or `amountPts <= 0`, or attempting to modify/delete an existing treasury entry.
+18. **Non-Leader Treasury Config Hijack**: Regular citizen `u2` writing `/leaderTreasuryConfigs/global_global` without matching elected Leader `candidates` + `votes` proof or injecting more than 20 causes.

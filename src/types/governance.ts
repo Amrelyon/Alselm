@@ -248,16 +248,49 @@ export interface TreasuryFunding {
   widgetCode: string;
   transactionId: string;
   orderNumber?: string;
+  triggerSource?: string;
   note?: string;
   status: 'COMPLETED';
   createdAt?: unknown;
+}
+
+export type LeaderCauseDepartment = DepartmentName | 'Force' | 'General';
+
+export interface LeaderFundingCause {
+  id: string;
+  title: string;
+  department: LeaderCauseDepartment;
+  description?: string;
+  percentage: number;
+  isForce?: boolean;
+}
+
+export interface LeaderTreasuryConfig {
+  id: string;
+  level: GovernanceLevel;
+  scopeId: string;
+  scopeName: string;
+  leaderUid: string;
+  leaderCandidateId?: string;
+  leaderVoteId?: string;
+  targetAliradaUid: string;
+  triggerEnabled: boolean;
+  triggerType: 'target_uid_p2p' | 'on_success' | 'on_trigger';
+  targetLockMode: 'flexible' | 'locked';
+  widgetCode?: string;
+  previewToken?: string;
+  causes: LeaderFundingCause[];
+  updatedBy: string;
+  updatedByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface PaymentRecord {
   id: string;
   uid: string;
   provider?: 'alirada';
-  purpose: 'candidacy_fee' | 'force_funding';
+  purpose: 'candidacy_fee' | 'force_funding' | 'leader_treasury';
   level: GovernanceLevel;
   scopeId: string;
   amountUsd: number;

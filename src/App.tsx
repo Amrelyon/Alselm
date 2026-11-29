@@ -64,6 +64,7 @@ import {
   GlobalCourtSeatRecord,
   GovernanceLevel,
   Jurisdiction,
+  LeaderTreasuryConfig,
   LEVEL_ORDER,
   LEVEL_SPECS,
   LevelSubTab,
@@ -131,6 +132,7 @@ export default function App() {
   const [globalCourtSeats, setGlobalCourtSeats] = useState<GlobalCourtSeatRecord[]>([]);
   const [participationHistory, setParticipationHistory] = useState<ParticipationHistoryEntry[]>([]);
   const [treasuryFundings, setTreasuryFundings] = useState<TreasuryFunding[]>([]);
+  const [leaderTreasuryConfigs, setLeaderTreasuryConfigs] = useState<LeaderTreasuryConfig[]>([]);
 
   const [route, setRoute] = useState<ActiveRoute>({ view: 'map' });
   const [createEntityOpen, setCreateEntityOpen] = useState(false);
@@ -341,6 +343,14 @@ export default function App() {
           setTreasuryFundings(list);
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'treasuryFundings')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'leaderTreasuryConfigs'), where('level', 'in', ALL_LEVELS)),
+        (snap) => setLeaderTreasuryConfigs(snap.docs.map((d) => d.data() as LeaderTreasuryConfig)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'leaderTreasuryConfigs')
       )
     );
 
@@ -1396,6 +1406,7 @@ export default function App() {
                 isUserRestricted={myModerationState.restricted}
                 participationHistory={participationHistory}
                 treasuryFundings={treasuryFundings}
+                leaderTreasuryConfigs={leaderTreasuryConfigs}
                 onEnterEntity={(ent) => setRoute({ view: 'entity', entityId: ent.id })}
                 onOpenCreateEntity={() => setCreateEntityOpen(true)}
                 onNavigateProfile={() => setRoute({ view: 'profile' })}

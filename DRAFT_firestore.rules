@@ -1,0 +1,1528 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() &&
+        request.auth.token.email == 'amrelyon@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 300 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function nextEditCount(data) {
+      return ('editCount' in data ? data.editCount : 0) + 1;
+    }
+
+    function isValidHistoryLink(targetData, nextData, targetId) {
+      return 'lastHistoryId' in nextData
+        && isValidId(nextData.lastHistoryId)
+        && 'editCount' in nextData
+        && nextData.editCount == nextEditCount(targetData)
+        && 'lastEditedAt' in nextData
+        && nextData.lastEditedAt == request.time
+        && existsAfter(/databases/$(database)/documents/participationHistory/$(nextData.lastHistoryId))
+        && getAfter(/databases/$(database)/documents/participationHistory/$(nextData.lastHistoryId)).data.targetId == targetId
+        && getAfter(/databases/$(database)/documents/participationHistory/$(nextData.lastHistoryId)).data.editorUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/participationHistory/$(nextData.lastHistoryId)).data.version == nextData.editCount;
+    }
+
+    function isValidLevel(lvl) {
+      return lvl in ['global', 'national', 'city', 'district', 'family'];
+    }
+
+    function isValidDepartment(dept) {
+      return dept in ['Govern', 'Educate', 'Work', 'Social'];
+    }
+
+    function isValidBounds(b) {
+      return b is map
+        && b.keys().hasAll(['north', 'south', 'east', 'west'])
+        && b.keys().hasOnly(['north', 'south', 'east', 'west'])
+        && b.north is number && b.north >= -90 && b.north <= 90
+        && b.south is number && b.south >= -90 && b.south <= 90
+        && b.east is number && b.east >= -180 && b.east <= 180
+        && b.west is number && b.west >= -180 && b.west <= 180
+        && b.north >= b.south;
+    }
+
+    function isPointInJurisdictionBounds(lat, lng, b) {
+      return lat >= b.south && lat <= b.north
+        && ((b.west <= b.east && lng >= b.west && lng <= b.east)
+          || (b.west > b.east && (lng >= b.west || lng <= b.east)));
+    }
+
+    function isElectedLeaderProof(data, jLevel, jId) {
+      return exists(/databases/$(database)/documents/candidates/$(data.leaderCandidateId))
+        && exists(/databases/$(database)/documents/votes/$(data.leaderVoteId))
+        && get(/databases/$(database)/documents/candidates/$(data.leaderCandidateId)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/candidates/$(data.leaderCandidateId)).data.targetType == 'level_leader'
+        && get(/databases/$(database)/documents/candidates/$(data.leaderCandidateId)).data.level == jLevel
+        && get(/databases/$(database)/documents/candidates/$(data.leaderCandidateId)).data.scopeId == jId
+        && get(/databases/$(database)/documents/votes/$(data.leaderVoteId)).data.targetKey == ('elec_' + jLevel + '_' + jId)
+        && get(/databases/$(database)/documents/votes/$(data.leaderVoteId)).data.choice == request.auth.uid;
+    }
+
+    function isGlobalCourtMemberProof(candId, voteId) {
+      return isValidId(candId) && isValidId(voteId)
+        && exists(/databases/$(database)/documents/candidates/$(candId))
+        && exists(/databases/$(database)/documents/votes/$(voteId))
+        && get(/databases/$(database)/documents/candidates/$(candId)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/candidates/$(candId)).data.targetType == 'level_leader'
+        && get(/databases/$(database)/documents/candidates/$(candId)).data.level in ['global', 'national']
+        && get(/databases/$(database)/documents/votes/$(voteId)).data.targetKey == ('elec_' + get(/databases/$(database)/documents/candidates/$(candId)).data.level + '_' + get(/databases/$(database)/documents/candidates/$(candId)).data.scopeId)
+        && get(/databases/$(database)/documents/votes/$(voteId)).data.choice == request.auth.uid;
+    }
+
+    function isGlobalCourtMember() {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/globalCourtSeats/$(request.auth.uid))
+        && isGlobalCourtMemberProof(
+          get(/databases/$(database)/documents/globalCourtSeats/$(request.auth.uid)).data.candidateId,
+          get(/databases/$(database)/documents/globalCourtSeats/$(request.auth.uid)).data.voteId
+        )
+      );
+    }
+
+    function isApprovedAdminLead() {
+      return exists(/databases/$(database)/documents/adminLeadApprovals/$(request.auth.uid))
+        && get(/databases/$(database)/documents/adminLeadApprovals/$(request.auth.uid)).data.globalCourtStatus == 'approved';
+    }
+
+    function isApprovedDelegate(requiredTask) {
+      return exists(/databases/$(database)/documents/adminDelegates/$(request.auth.uid))
+        && get(/databases/$(database)/documents/adminDelegates/$(request.auth.uid)).data.globalCourtStatus == 'approved'
+        && ('all_admin' in get(/databases/$(database)/documents/adminDelegates/$(request.auth.uid)).data.tasks
+          || requiredTask in get(/databases/$(database)/documents/adminDelegates/$(request.auth.uid)).data.tasks);
+    }
+
+    function isNotBlockedOrFrozen() {
+      return !exists(/databases/$(database)/documents/userModeration/$(request.auth.uid))
+        || (
+          get(/databases/$(database)/documents/userModeration/$(request.auth.uid)).data.status != 'blocked'
+          && !(
+            get(/databases/$(database)/documents/userModeration/$(request.auth.uid)).data.status == 'frozen'
+            && get(/databases/$(database)/documents/userModeration/$(request.auth.uid)).data.frozenUntilMs > request.time.toMillis()
+          )
+        );
+    }
+
+    function isGroupNotBlocked(groupId) {
+      return !exists(/databases/$(database)/documents/blockedGroups/$(groupId))
+        || get(/databases/$(database)/documents/blockedGroups/$(groupId)).data.blocked == false;
+    }
+
+    function expectedCandidacyAmount() {
+      return exists(/databases/$(database)/documents/platformSettings/alirada)
+        ? get(/databases/$(database)/documents/platformSettings/alirada).data.pointsAmount
+        : 60;
+    }
+
+    // --- Validation Blueprints ---
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'universalId', 'displayName', 'photoURL', 'bio',
+          'countryId', 'countryName', 'cityId', 'cityName',
+          'districtId', 'districtName', 'familyId', 'familyName',
+          'aliradaUid', 'lastActiveMs', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && isValidId(data.uid)
+        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() >= 6 && data.universalId.size() <= 32 && data.universalId.matches('^ALS-[A-Z0-9\\-]+$')))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 500))
+        && (!('countryId' in data) || (data.countryId is string && data.countryId.size() <= 128))
+        && (!('countryName' in data) || (data.countryName is string && data.countryName.size() <= 120))
+        && (!('cityId' in data) || (data.cityId is string && data.cityId.size() <= 128))
+        && (!('cityName' in data) || (data.cityName is string && data.cityName.size() <= 120))
+        && (!('districtId' in data) || (data.districtId is string && data.districtId.size() <= 128))
+        && (!('districtName' in data) || (data.districtName is string && data.districtName.size() <= 120))
+        && (!('familyId' in data) || (data.familyId is string && data.familyId.size() <= 128))
+        && (!('familyName' in data) || (data.familyName is string && data.familyName.size() <= 120))
+        && (!('aliradaUid' in data) || (data.aliradaUid is string && data.aliradaUid.size() <= 64))
+        && (!('lastActiveMs' in data) || (data.lastActiveMs is number && data.lastActiveMs >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJurisdiction(data) {
+      return data.keys().hasAll(['id', 'level', 'name', 'parentId', 'lat', 'lng', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'level', 'name', 'parentId', 'lat', 'lng',
+          'bounds', 'placeId', 'courtPinned', 'courtLat', 'courtLng',
+          'courtPinnedBy', 'leaderUid', 'leaderCandidateId', 'leaderVoteId',
+          'createdBy', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.level in ['national', 'city', 'district', 'family']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.parentId is string && data.parentId.size() >= 1 && data.parentId.size() <= 128
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && (!('bounds' in data) || isValidBounds(data.bounds))
+        && (!('placeId' in data) || (data.placeId is string && data.placeId.size() <= 256))
+        && (!('courtPinned' in data) || data.courtPinned is bool)
+        && (!('courtLat' in data) || (data.courtLat is number && data.courtLat >= -90 && data.courtLat <= 90))
+        && (!('courtLng' in data) || (data.courtLng is number && data.courtLng >= -180 && data.courtLng <= 180))
+        && (!('courtPinnedBy' in data) || (data.courtPinnedBy is string && data.courtPinnedBy.size() <= 128))
+        && (!('leaderUid' in data) || (data.leaderUid is string && data.leaderUid.size() <= 128))
+        && (!('leaderCandidateId' in data) || (data.leaderCandidateId is string && data.leaderCandidateId.size() <= 260))
+        && (!('leaderVoteId' in data) || (data.leaderVoteId is string && data.leaderVoteId.size() <= 300))
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEntity(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'level', 'scopeId', 'scopeName',
+          'department', 'lat', 'lng', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'level', 'scopeId', 'scopeName',
+          'department', 'lat', 'lng', 'leaderUid', 'createdBy',
+          'editCount', 'lastEditedAt', 'lastHistoryId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.description is string && data.description.size() <= 1000
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && isValidDepartment(data.department)
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && (!('leaderUid' in data) || (data.leaderUid is string && data.leaderUid.size() <= 128))
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && (!('editCount' in data) || (data.editCount is number && data.editCount >= 0 && data.editCount <= 10000))
+        && (!('lastEditedAt' in data) || data.lastEditedAt is timestamp)
+        && (!('lastHistoryId' in data) || isValidId(data.lastHistoryId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEntityMembership(data) {
+      return data.keys().hasAll(['id', 'entityId', 'uid', 'displayName', 'status', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'entityId', 'uid', 'displayName', 'photoURL',
+          'status', 'role', 'invitedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.entityId)
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.status in ['pending', 'invited', 'approved', 'rejected']
+        && data.role in ['member', 'leader']
+        && (!('invitedBy' in data) || (data.invitedBy is string && data.invitedBy.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCandidate(data) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'level', 'scopeId', 'uid', 'displayName',
+          'manifesto', 'steps', 'paidYear', 'amountUsd', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'level', 'scopeId', 'entityId', 'uid',
+          'displayName', 'photoURL', 'manifesto', 'steps', 'paymentId',
+          'paymentProvider', 'paidYear', 'amountUsd',
+          'editCount', 'lastEditedAt', 'lastHistoryId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.targetType in ['level_leader', 'entity_leader', 'admin_lead']
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.manifesto is string && data.manifesto.size() >= 1 && data.manifesto.size() <= 1500
+        && data.steps is list && data.steps.size() <= 10
+        && (data.steps.size() == 0 || data.steps[0] is map)
+        && (!('paymentId' in data) || (data.paymentId is string && data.paymentId.size() <= 128))
+        && (!('paymentProvider' in data) || data.paymentProvider == 'alirada')
+        && data.paidYear is number && data.paidYear >= 2024 && data.paidYear <= 2100
+        && data.amountUsd is number && data.amountUsd >= 0 && data.amountUsd <= 100000
+        && (!('editCount' in data) || (data.editCount is number && data.editCount >= 0 && data.editCount <= 10000))
+        && (!('lastEditedAt' in data) || data.lastEditedAt is timestamp)
+        && (!('lastHistoryId' in data) || isValidId(data.lastHistoryId))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidVote(data) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'targetKey', 'level', 'scopeId',
+          'choice', 'uid', 'voterName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'targetKey', 'level', 'scopeId', 'unitKey',
+          'choice', 'uid', 'voterName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.targetType in ['election', 'proposal', 'ballot']
+        && data.targetKey is string && data.targetKey.size() >= 1 && data.targetKey.size() <= 160 && data.targetKey.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && (!('unitKey' in data) || (data.unitKey is string && data.unitKey.size() <= 128))
+        && data.choice is string && data.choice.size() >= 1 && data.choice.size() <= 160
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.voterName is string && data.voterName.size() >= 1 && data.voterName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProposal(data) {
+      return data.keys().hasAll([
+          'id', 'kind', 'level', 'scopeId', 'scopeName', 'title', 'summary',
+          'steps', 'ballotOptions', 'taggedUserIds', 'taggedUsersSummary',
+          'status', 'authorUid', 'authorName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'kind', 'level', 'scopeId', 'scopeName', 'department', 'entityId',
+          'title', 'summary', 'steps', 'ballotOptions', 'taggedUserIds',
+          'taggedUsersSummary', 'status', 'authorUid', 'authorName',
+          'authorPhoto', 'editCount', 'lastEditedAt', 'lastHistoryId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.kind in [
+          'majority_law', 'sovereign_law', 'court_case', 'command', 'report',
+          'force_command', 'force_report', 'department_discussion', 'entity_discussion'
+        ]
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && (!('department' in data) || (data.department is string && data.department.size() <= 40))
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 3000
+        && data.steps is list && data.steps.size() <= 15
+        && (data.steps.size() == 0 || data.steps[0] is map)
+        && data.ballotOptions is list && data.ballotOptions.size() <= 8
+        && (data.ballotOptions.size() == 0 || data.ballotOptions[0] is map)
+        && data.taggedUserIds is list && data.taggedUserIds.size() <= 20
+        && (data.taggedUserIds.size() == 0 || data.taggedUserIds[0] is string)
+        && data.taggedUsersSummary is list && data.taggedUsersSummary.size() <= 20
+        && (data.taggedUsersSummary.size() == 0 || data.taggedUsersSummary[0] is string)
+        && data.status in ['open', 'settled', 'approved', 'rejected', 'reported']
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 1000))
+        && (!('editCount' in data) || (data.editCount is number && data.editCount >= 0 && data.editCount <= 10000))
+        && (!('lastEditedAt' in data) || data.lastEditedAt is timestamp)
+        && (!('lastHistoryId' in data) || isValidId(data.lastHistoryId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['id', 'proposalId', 'authorUid', 'authorName', 'text', 'isPosterReply', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'proposalId', 'authorUid', 'authorName', 'authorPhoto',
+          'text', 'parentCommentId', 'isPosterReply',
+          'editCount', 'lastEditedAt', 'lastHistoryId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.proposalId)
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 1000))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && (!('parentCommentId' in data) || (data.parentCommentId is string && data.parentCommentId.size() <= 128))
+        && data.isPosterReply is bool
+        && (!('editCount' in data) || (data.editCount is number && data.editCount >= 0 && data.editCount <= 10000))
+        && (!('lastEditedAt' in data) || data.lastEditedAt is timestamp)
+        && (!('lastHistoryId' in data) || isValidId(data.lastHistoryId))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidParticipationHistory(data) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'targetId', 'level', 'scopeId',
+          'version', 'editorUid', 'editorName', 'previousSummary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'targetId', 'parentProposalId', 'targetKind',
+          'level', 'scopeId', 'version', 'editorUid', 'editorName', 'editorPhoto',
+          'editReason', 'previousTitle', 'previousSummary', 'previousSteps',
+          'previousBallotOptions', 'previousVersionAtMs', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.targetType in ['proposal', 'comment', 'candidate', 'entity']
+        && isValidId(data.targetId)
+        && (!('parentProposalId' in data) || isValidId(data.parentProposalId))
+        && (!('targetKind' in data) || (data.targetKind is string && data.targetKind.size() <= 64))
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.version is number && data.version >= 1 && data.version <= 10000
+        && data.editorUid is string && data.editorUid == request.auth.uid && isValidId(data.editorUid)
+        && data.editorName is string && data.editorName.size() >= 1 && data.editorName.size() <= 120
+        && (!('editorPhoto' in data) || (data.editorPhoto is string && data.editorPhoto.size() <= 1000))
+        && (!('editReason' in data) || (data.editReason is string && data.editReason.size() <= 400))
+        && (!('previousTitle' in data) || (data.previousTitle is string && data.previousTitle.size() <= 200))
+        && data.previousSummary is string && data.previousSummary.size() <= 3000
+        && (!('previousSteps' in data) || (data.previousSteps is list && data.previousSteps.size() <= 15 && (data.previousSteps.size() == 0 || data.previousSteps[0] is map)))
+        && (!('previousBallotOptions' in data) || (data.previousBallotOptions is list && data.previousBallotOptions.size() <= 8 && (data.previousBallotOptions.size() == 0 || data.previousBallotOptions[0] is map)))
+        && (!('previousVersionAtMs' in data) || (data.previousVersionAtMs is number && data.previousVersionAtMs >= 0))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidForceMember(data) {
+      return data.keys().hasAll([
+          'id', 'level', 'scopeId', 'uid', 'displayName', 'role',
+          'totalFundedUsd', 'joinedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'level', 'scopeId', 'uid', 'displayName', 'photoURL',
+          'role', 'totalFundedUsd', 'joinedAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.role in ['member', 'commander']
+        && data.totalFundedUsd is number && data.totalFundedUsd >= 0 && data.totalFundedUsd <= 10000000
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRecord(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'purpose', 'level', 'scopeId', 'amountUsd',
+          'currency', 'orderId', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'provider', 'purpose', 'level', 'scopeId', 'amountUsd',
+          'currency', 'orderId', 'aliradaRefCode', 'aliradaOrderNumber',
+          'externalOrderId', 'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && (!('provider' in data) || data.provider == 'alirada')
+        && data.purpose in ['candidacy_fee', 'force_funding', 'leader_treasury']
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.amountUsd is number && data.amountUsd >= 1 && data.amountUsd <= 1000000
+        && data.currency == 'PTS'
+        && (data.purpose != 'candidacy_fee' || data.amountUsd == expectedCandidacyAmount())
+        && data.orderId is string && data.orderId.size() >= 2 && data.orderId.size() <= 128
+        && (!('aliradaRefCode' in data) || (data.aliradaRefCode is string && data.aliradaRefCode.size() <= 64))
+        && (!('aliradaOrderNumber' in data) || (data.aliradaOrderNumber is string && data.aliradaOrderNumber.size() <= 128))
+        && (!('externalOrderId' in data) || (data.externalOrderId is string && data.externalOrderId.size() <= 128))
+        && data.status == 'COMPLETED'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'id', 'recipientUid', 'senderUid', 'senderName', 'type',
+          'title', 'message', 'level', 'scopeId', 'read', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'recipientUid', 'senderUid', 'senderName', 'type',
+          'title', 'message', 'level', 'scopeId', 'proposalId',
+          'entityId', 'read', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.recipientUid)
+        && data.senderUid is string && data.senderUid == request.auth.uid && isValidId(data.senderUid)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && data.type in [
+          'court_tag', 'command_tag', 'report_tag', 'entity_invite', 'reply',
+          'family_join_request', 'family_join_approved', 'family_removal_vote',
+          'family_member_removed', 'admin_moderation', 'global_court_review'
+        ]
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && (!('proposalId' in data) || (data.proposalId is string && data.proposalId.size() <= 128))
+        && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFamilyJoinRequest(data) {
+      return data.keys().hasAll([
+          'id', 'familyId', 'familyName', 'applicantUid', 'applicantName',
+          'approvals', 'rejections', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'familyId', 'familyName', 'applicantUid', 'applicantName',
+          'applicantPhoto', 'applicantUniversalId', 'approvals', 'rejections',
+          'status', 'totalMembersAtAction', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.familyId)
+        && data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 120
+        && isValidId(data.applicantUid)
+        && data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 120
+        && (!('applicantPhoto' in data) || (data.applicantPhoto is string && data.applicantPhoto.size() <= 1000))
+        && (!('applicantUniversalId' in data) || (data.applicantUniversalId is string && data.applicantUniversalId.size() <= 32))
+        && data.approvals is list && data.approvals.size() <= 100
+        && (data.approvals.size() == 0 || data.approvals[0] is string)
+        && data.rejections is list && data.rejections.size() <= 100
+        && (data.rejections.size() == 0 || data.rejections[0] is string)
+        && data.status in ['pending', 'approved', 'completed', 'rejected']
+        && (!('totalMembersAtAction' in data) || (data.totalMembersAtAction is number && data.totalMembersAtAction >= 0 && data.totalMembersAtAction <= 10000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyRemovalRequest(data) {
+      return data.keys().hasAll([
+          'id', 'familyId', 'familyName', 'targetUid', 'targetName',
+          'initiatedByUid', 'initiatedByName', 'approvals', 'rejections',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'familyId', 'familyName', 'targetUid', 'targetName',
+          'targetPhoto', 'targetUniversalId', 'initiatedByUid', 'initiatedByName',
+          'reason', 'approvals', 'rejections', 'status',
+          'activeMembersAtAction', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.familyId)
+        && data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 120
+        && isValidId(data.targetUid)
+        && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 120
+        && (!('targetPhoto' in data) || (data.targetPhoto is string && data.targetPhoto.size() <= 1000))
+        && (!('targetUniversalId' in data) || (data.targetUniversalId is string && data.targetUniversalId.size() <= 32))
+        && isValidId(data.initiatedByUid)
+        && data.initiatedByName is string && data.initiatedByName.size() >= 1 && data.initiatedByName.size() <= 120
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && data.approvals is list && data.approvals.size() <= 100
+        && (data.approvals.size() == 0 || data.approvals[0] is string)
+        && data.rejections is list && data.rejections.size() <= 100
+        && (data.rejections.size() == 0 || data.rejections[0] is string)
+        && data.status in ['pending', 'removed', 'rejected']
+        && (!('activeMembersAtAction' in data) || (data.activeMembersAtAction is number && data.activeMembersAtAction >= 0 && data.activeMembersAtAction <= 10000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserReport(data) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'targetId', 'targetName', 'reason',
+          'details', 'reporterUid', 'reporterName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'targetId', 'targetUid', 'targetName', 'reason',
+          'details', 'reporterUid', 'reporterName', 'status', 'resolutionNote',
+          'reviewedBy', 'reviewedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.targetType in ['user', 'group', 'entity', 'proposal']
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 260
+        && (!('targetUid' in data) || (data.targetUid is string && data.targetUid.size() <= 128))
+        && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 200
+        && data.reason in ['harassment', 'spam', 'fraud', 'impersonation', 'policy_violation', 'other']
+        && data.details is string && data.details.size() >= 1 && data.details.size() <= 1500
+        && isValidId(data.reporterUid)
+        && data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 120
+        && data.status in ['open', 'resolved', 'dismissed']
+        && (!('resolutionNote' in data) || (data.resolutionNote is string && data.resolutionNote.size() <= 500))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserModeration(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'status', 'frozenUntilMs',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'status', 'frozenUntilMs',
+          'freezeDurationLabel', 'reason', 'updatedBy', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.status in ['active', 'frozen', 'blocked']
+        && data.frozenUntilMs is number && data.frozenUntilMs >= 0
+        && (!('freezeDurationLabel' in data) || (data.freezeDurationLabel is string && data.freezeDurationLabel.size() <= 80))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBlockedGroup(data) {
+      return data.keys().hasAll([
+          'id', 'groupType', 'level', 'name', 'blocked',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'groupType', 'level', 'name', 'blocked', 'reason',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.groupType in ['jurisdiction', 'entity']
+        && isValidLevel(data.level)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.blocked is bool
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformPaymentConfig(data) {
+      return data.keys().hasAll(['id', 'refCode', 'pointsAmount', 'previewToken', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'refCode', 'pointsAmount', 'previewToken',
+          'quickPayWidgetCode', 'quickPayPreviewToken',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.id == 'alirada'
+        && data.refCode is string && data.refCode.size() >= 2 && data.refCode.size() <= 64
+        && data.pointsAmount is number && data.pointsAmount >= 1 && data.pointsAmount <= 100000
+        && data.previewToken is string && data.previewToken.size() >= 10 && data.previewToken.size() <= 4000
+        && (!('quickPayWidgetCode' in data) || (data.quickPayWidgetCode is string && data.quickPayWidgetCode.size() >= 2 && data.quickPayWidgetCode.size() <= 64))
+        && (!('quickPayPreviewToken' in data) || (data.quickPayPreviewToken is string && data.quickPayPreviewToken.size() >= 10 && data.quickPayPreviewToken.size() <= 4000))
+        && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTreasuryFunding(data) {
+      return data.keys().hasAll([
+          'id', 'level', 'scopeId', 'scopeName', 'leaderUid', 'leaderName',
+          'funderUid', 'funderName', 'funderAliradaUid', 'amountPts',
+          'currency', 'widgetCode', 'transactionId', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'level', 'scopeId', 'scopeName', 'leaderUid', 'leaderName',
+          'leaderPhoto', 'leaderAliradaUid', 'funderUid', 'funderName',
+          'funderPhoto', 'funderUniversalId', 'funderAliradaUid', 'amountPts',
+          'currency', 'widgetCode', 'transactionId', 'orderNumber', 'triggerSource',
+          'note', 'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && isValidId(data.leaderUid)
+        && data.leaderName is string && data.leaderName.size() >= 1 && data.leaderName.size() <= 120
+        && (!('leaderPhoto' in data) || (data.leaderPhoto is string && data.leaderPhoto.size() <= 1000))
+        && (!('leaderAliradaUid' in data) || (data.leaderAliradaUid is string && data.leaderAliradaUid.size() <= 64))
+        && data.funderUid is string && data.funderUid == request.auth.uid && isValidId(data.funderUid)
+        && data.funderName is string && data.funderName.size() >= 1 && data.funderName.size() <= 120
+        && (!('funderPhoto' in data) || (data.funderPhoto is string && data.funderPhoto.size() <= 1000))
+        && (!('funderUniversalId' in data) || (data.funderUniversalId is string && data.funderUniversalId.size() <= 32))
+        && data.funderAliradaUid is string && data.funderAliradaUid.size() >= 1 && data.funderAliradaUid.size() <= 64
+        && data.amountPts is number && data.amountPts >= 1 && data.amountPts <= 1000000
+        && data.currency == 'PTS'
+        && data.widgetCode is string && data.widgetCode.size() >= 2 && data.widgetCode.size() <= 64
+        && data.transactionId is string && data.transactionId.size() >= 1 && data.transactionId.size() <= 128
+        && (!('orderNumber' in data) || (data.orderNumber is string && data.orderNumber.size() <= 128))
+        && (!('triggerSource' in data) || (data.triggerSource is string && data.triggerSource.size() <= 40))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && data.status == 'COMPLETED'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLeaderTreasuryConfig(data) {
+      return data.keys().hasAll([
+          'id', 'level', 'scopeId', 'scopeName', 'leaderUid', 'targetAliradaUid',
+          'triggerEnabled', 'triggerType', 'targetLockMode', 'causes',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'level', 'scopeId', 'scopeName', 'leaderUid',
+          'leaderCandidateId', 'leaderVoteId', 'targetAliradaUid',
+          'triggerEnabled', 'triggerType', 'targetLockMode',
+          'widgetCode', 'previewToken', 'causes',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && isValidId(data.leaderUid)
+        && (!('leaderCandidateId' in data) || (data.leaderCandidateId is string && data.leaderCandidateId.size() <= 260))
+        && (!('leaderVoteId' in data) || (data.leaderVoteId is string && data.leaderVoteId.size() <= 300))
+        && data.targetAliradaUid is string && data.targetAliradaUid.size() <= 64
+        && data.triggerEnabled is bool
+        && data.triggerType in ['target_uid_p2p', 'on_success', 'on_trigger']
+        && data.targetLockMode in ['flexible', 'locked']
+        && (!('widgetCode' in data) || (data.widgetCode is string && data.widgetCode.size() >= 2 && data.widgetCode.size() <= 64))
+        && (!('previewToken' in data) || (data.previewToken is string && data.previewToken.size() >= 10 && data.previewToken.size() <= 4000))
+        && data.causes is list && data.causes.size() >= 1 && data.causes.size() <= 20
+        && data.causes[0] is map
+        && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminDelegate(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'delegatedBy', 'delegatedByName',
+          'tasks', 'globalCourtStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'universalId',
+          'delegatedBy', 'delegatedByName', 'tasks', 'globalCourtStatus',
+          'reviewedByUid', 'reviewedByName', 'reviewNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() <= 32))
+        && isValidId(data.delegatedBy)
+        && data.delegatedByName is string && data.delegatedByName.size() >= 1 && data.delegatedByName.size() <= 120
+        && data.tasks is list && data.tasks.size() >= 1 && data.tasks.size() <= 4
+        && data.tasks[0] in ['moderate_users', 'moderate_groups', 'manage_payments', 'all_admin']
+        && data.globalCourtStatus in ['pending', 'approved', 'rejected']
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminLeadApproval(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'globalCourtStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'universalId', 'candidateId',
+          'globalCourtStatus', 'reviewedByUid', 'reviewedByName', 'reviewNote',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() <= 32))
+        && (!('candidateId' in data) || (data.candidateId is string && data.candidateId.size() <= 260))
+        && data.globalCourtStatus in ['pending', 'approved', 'rejected']
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalCourtSeat(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'level', 'scopeId', 'scopeName',
+          'candidateId', 'voteId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'level', 'scopeId', 'scopeName',
+          'candidateId', 'voteId', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.level in ['global', 'national']
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && isValidId(data.candidateId)
+        && isValidId(data.voteId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Public Citizen Profiles (PII-free)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(userId) && isVerified() && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && 'universalId' in incoming()
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerified()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && (!('universalId' in existing()) || ('universalId' in incoming() && incoming().universalId == existing().universalId))
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Owner or Admin updating profile / activity / approved Family join
+          ((isOwner(userId) || isAdmin())
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'photoURL', 'bio',
+                'countryId', 'countryName', 'cityId', 'cityName',
+                'districtId', 'districtName', 'familyId', 'familyName',
+                'aliradaUid', 'lastActiveMs', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['aliradaUid', 'lastActiveMs', 'updatedAt']) ||
+              (!('universalId' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['universalId', 'updatedAt'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveMs', 'updatedAt'])
+            )
+            && (
+              isAdmin() ||
+              !('familyId' in incoming()) ||
+              incoming().familyId == '' ||
+              ('familyId' in existing() && incoming().familyId == existing().familyId) ||
+              (exists(/databases/$(database)/documents/jurisdictions/$(incoming().familyId))
+                && get(/databases/$(database)/documents/jurisdictions/$(incoming().familyId)).data.createdBy == request.auth.uid) ||
+              (exists(/databases/$(database)/documents/familyJoinRequests/$(incoming().familyId + '_' + request.auth.uid))
+                && get(/databases/$(database)/documents/familyJoinRequests/$(incoming().familyId + '_' + request.auth.uid)).data.status == 'approved')
+            )) ||
+          // Tier 2: Atomic removal of a member by active Family majority vote
+          (isNotBlockedOrFrozen()
+            && 'familyId' in existing()
+            && existing().familyId is string
+            && existing().familyId != ''
+            && incoming().familyId == ''
+            && incoming().familyName == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly(['familyId', 'familyName', 'updatedAt'])
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId == existing().familyId
+            && existsAfter(/databases/$(database)/documents/familyRemovalRequests/$(existing().familyId + '_' + userId))
+            && getAfter(/databases/$(database)/documents/familyRemovalRequests/$(existing().familyId + '_' + userId)).data.status == 'removed')
+        );
+
+      // Private PII subcollection strictly owner-only
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(docId) && isVerified() && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && isVerified() && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      }
+    }
+
+    // Family Join Requests (majority active member acceptance required to join existing Family groups)
+    match /familyJoinRequests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if resource.data.status in ['pending', 'approved', 'completed', 'rejected'];
+      allow create: if isValidId(requestId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidFamilyJoinRequest(incoming())
+        && incoming().id == requestId
+        && requestId == (incoming().familyId + '_' + request.auth.uid)
+        && incoming().applicantUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().approvals.size() == 0
+        && incoming().rejections.size() == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidFamilyJoinRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().familyId == existing().familyId
+        && incoming().applicantUid == existing().applicantUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().applicantUid == request.auth.uid
+            && existing().status == 'approved'
+            && incoming().status == 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().applicantUid == request.auth.uid
+            && existing().status in ['rejected', 'completed']
+            && incoming().status == 'pending'
+            && incoming().approvals.size() == 0
+            && incoming().rejections.size() == 0
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvals', 'rejections', 'status', 'totalMembersAtAction',
+              'applicantName', 'applicantPhoto', 'applicantUniversalId', 'updatedAt'
+            ])) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId == existing().familyId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['approvals', 'rejections', 'status', 'totalMembersAtAction', 'updatedAt']))
+        );
+    }
+
+    // Family Removal Requests (majority active member vote can remove a Family member)
+    match /familyRemovalRequests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if resource.data.status in ['pending', 'removed', 'rejected'];
+      allow create: if isValidId(requestId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidFamilyRemovalRequest(incoming())
+        && incoming().id == requestId
+        && requestId == (incoming().familyId + '_' + incoming().targetUid)
+        && incoming().targetUid != request.auth.uid
+        && incoming().initiatedByUid == request.auth.uid
+        && incoming().approvals.size() == 1
+        && incoming().approvals[0] == request.auth.uid
+        && incoming().rejections.size() == 0
+        && incoming().status in ['pending', 'removed']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId == incoming().familyId
+        && exists(/databases/$(database)/documents/users/$(incoming().targetUid))
+        && get(/databases/$(database)/documents/users/$(incoming().targetUid)).data.familyId == incoming().familyId;
+      allow update: if isValidId(requestId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidFamilyRemovalRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().familyId == existing().familyId
+        && incoming().targetUid == existing().targetUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && request.auth.uid != existing().targetUid
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId == existing().familyId
+        && (
+          (existing().status == 'pending'
+            && incoming().initiatedByUid == existing().initiatedByUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvals', 'rejections', 'status', 'activeMembersAtAction', 'updatedAt'
+            ])) ||
+          (existing().status in ['removed', 'rejected']
+            && incoming().initiatedByUid == request.auth.uid
+            && incoming().approvals.size() == 1
+            && incoming().approvals[0] == request.auth.uid
+            && incoming().rejections.size() == 0
+            && incoming().status in ['pending', 'removed']
+            && exists(/databases/$(database)/documents/users/$(existing().targetUid))
+            && get(/databases/$(database)/documents/users/$(existing().targetUid)).data.familyId == existing().familyId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'initiatedByUid', 'initiatedByName', 'reason', 'approvals', 'rejections',
+              'status', 'activeMembersAtAction', 'targetName', 'targetPhoto',
+              'targetUniversalId', 'updatedAt'
+            ]))
+        );
+    }
+
+    // Jurisdictions (Countries, Cities, Districts, Families + Territory Bounds + Leader-Pinned Courts)
+    match /jurisdictions/{jurisdictionId} {
+      allow get: if isValidId(jurisdictionId);
+      allow list: if resource.data.level in ['national', 'city', 'district', 'family'];
+      allow create: if isValidId(jurisdictionId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidJurisdiction(incoming())
+        && incoming().id == jurisdictionId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          !('courtPinned' in incoming()) ||
+          incoming().courtPinned == false ||
+          (incoming().courtPinned == true
+            && 'courtLat' in incoming()
+            && 'courtLng' in incoming()
+            && 'courtPinnedBy' in incoming()
+            && incoming().courtPinnedBy == request.auth.uid
+            && 'leaderUid' in incoming()
+            && incoming().leaderUid == request.auth.uid
+            && 'leaderCandidateId' in incoming()
+            && isValidId(incoming().leaderCandidateId)
+            && 'leaderVoteId' in incoming()
+            && isValidId(incoming().leaderVoteId)
+            && (!('bounds' in incoming()) || isPointInJurisdictionBounds(incoming().courtLat, incoming().courtLng, incoming().bounds))
+            && isElectedLeaderProof(incoming(), incoming().level, incoming().id))
+        );
+      allow update: if isValidId(jurisdictionId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(jurisdictionId)
+        && isValidJurisdiction(incoming())
+        && incoming().id == existing().id
+        && incoming().level == existing().level
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          ((existing().createdBy == request.auth.uid || !('bounds' in existing()))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'parentId', 'lat', 'lng', 'bounds', 'placeId', 'courtPinned'
+            ])
+            && (!('courtPinned' in incoming())
+              || incoming().courtPinned == false
+              || ('courtPinned' in existing() && existing().courtPinned == true))) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+              'courtPinned', 'courtLat', 'courtLng', 'courtPinnedBy',
+              'leaderUid', 'leaderCandidateId', 'leaderVoteId', 'bounds'
+            ])
+            && 'courtPinned' in incoming() && incoming().courtPinned == true
+            && 'courtPinnedBy' in incoming() && incoming().courtPinnedBy == request.auth.uid
+            && 'leaderUid' in incoming() && incoming().leaderUid == request.auth.uid
+            && 'leaderCandidateId' in incoming() && isValidId(incoming().leaderCandidateId)
+            && 'leaderVoteId' in incoming() && isValidId(incoming().leaderVoteId)
+            && 'courtLat' in incoming() && 'courtLng' in incoming()
+            && (!('bounds' in existing()) || ('bounds' in incoming() && incoming().bounds == existing().bounds))
+            && (!('bounds' in existing()) || isPointInJurisdictionBounds(incoming().courtLat, incoming().courtLng, incoming().bounds))
+            && isElectedLeaderProof(incoming(), existing().level, existing().id))
+        );
+    }
+
+    // Entities (Map-pinned at all 5 levels, editable with atomic history log)
+    match /entities/{entityId} {
+      allow get: if isValidId(entityId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(entityId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(incoming().scopeId)
+        && isValidEntity(incoming())
+        && incoming().id == entityId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(entityId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(entityId)
+        && isValidEntity(incoming())
+        && incoming().id == existing().id
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          ((existing().createdBy == request.auth.uid
+              || existing().leaderUid == request.auth.uid
+              || exists(/databases/$(database)/documents/entityMembers/$(existing().id + '_' + request.auth.uid)))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['leaderUid', 'updatedAt'])) ||
+          ((existing().createdBy == request.auth.uid || existing().leaderUid == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'lat', 'lng', 'editCount', 'lastEditedAt', 'lastHistoryId', 'updatedAt'
+            ])
+            && isValidHistoryLink(existing(), incoming(), entityId))
+        );
+    }
+
+    // Entity Memberships (requests, invites, approvals)
+    match /entityMembers/{membershipId} {
+      allow get: if isValidId(membershipId);
+      allow list: if resource.data.status in ['pending', 'invited', 'approved', 'rejected'];
+      allow create: if isValidId(membershipId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidEntityMembership(incoming())
+        && isGroupNotBlocked(incoming().entityId)
+        && incoming().id == membershipId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/entities/$(incoming().entityId))
+        && (
+          (incoming().uid == request.auth.uid && incoming().status in ['pending', 'approved']) ||
+          (incoming().status == 'invited' && incoming().invitedBy == request.auth.uid)
+        );
+      allow update: if isValidId(membershipId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidEntityMembership(incoming())
+        && isGroupNotBlocked(existing().entityId)
+        && incoming().id == existing().id
+        && incoming().entityId == existing().entityId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().uid == request.auth.uid && existing().status == 'invited'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'updatedAt'])
+            && (get(/databases/$(database)/documents/entities/$(existing().entityId)).data.createdBy == request.auth.uid
+              || get(/databases/$(database)/documents/entities/$(existing().entityId)).data.leaderUid == request.auth.uid))
+        );
+    }
+
+    // Candidates (Level Leader, Entity Leader & Admin Panel Lead, editable with atomic history log)
+    match /candidates/{candidateId} {
+      allow get: if isValidId(candidateId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(candidateId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidCandidate(incoming())
+        && isGroupNotBlocked(incoming().scopeId)
+        && incoming().id == candidateId
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (incoming().targetType in ['entity_leader', 'admin_lead']
+          || (incoming().amountUsd == expectedCandidacyAmount()
+            && incoming().paymentId is string
+            && exists(/databases/$(database)/documents/payments/$(incoming().paymentId))));
+      allow update: if isValidId(candidateId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(existing().scopeId)
+        && (existing().uid == request.auth.uid || isAdmin())
+        && isValidCandidate(incoming())
+        && incoming().id == existing().id
+        && incoming().targetType == existing().targetType
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().uid == existing().uid
+        && incoming().paidYear == existing().paidYear
+        && incoming().amountUsd == existing().amountUsd
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'manifesto', 'steps', 'displayName', 'photoURL',
+          'editCount', 'lastEditedAt', 'lastHistoryId', 'updatedAt'
+        ])
+        && isValidHistoryLink(existing(), incoming(), candidateId);
+    }
+
+    // Votes (1 changeable vote per user per target)
+    match /votes/{voteId} {
+      allow get: if isValidId(voteId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(voteId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidVote(incoming())
+        && isGroupNotBlocked(incoming().scopeId)
+        && incoming().id == voteId
+        && voteId == incoming().targetKey + '_' + request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(voteId) && isVerified() && isNotBlockedOrFrozen()
+        && (existing().uid == request.auth.uid || isAdmin())
+        && isValidVote(incoming())
+        && isGroupNotBlocked(existing().scopeId)
+        && incoming().id == existing().id
+        && incoming().targetKey == existing().targetKey
+        && incoming().targetType == existing().targetType
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['choice', 'unitKey', 'voterName', 'updatedAt']);
+    }
+
+    // Proposals (Laws, Court Cases, Commands, Reports, Force, Dept & Entity Discussions — editable with atomic history log)
+    match /proposals/{proposalId} {
+      allow get: if isValidId(proposalId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(proposalId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidProposal(incoming())
+        && isGroupNotBlocked(incoming().scopeId)
+        && (!('entityId' in incoming()) || isGroupNotBlocked(incoming().entityId))
+        && incoming().id == proposalId
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(proposalId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidProposal(incoming())
+        && isGroupNotBlocked(existing().scopeId)
+        && (!('entityId' in existing()) || isGroupNotBlocked(existing().entityId))
+        && incoming().id == existing().id
+        && incoming().kind == existing().kind
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().authorUid == request.auth.uid
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'summary', 'steps', 'ballotOptions',
+              'editCount', 'lastEditedAt', 'lastHistoryId', 'updatedAt'
+            ])
+            && isValidHistoryLink(existing(), incoming(), proposalId)) ||
+          (existing().status != 'settled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      // Collapsible Comments & Poster Replies (editable by author with atomic history log)
+      match /comments/{commentId} {
+        allow get: if isValidId(proposalId) && isValidId(commentId);
+        allow list: if isValidId(proposalId) && resource.data.proposalId == proposalId;
+        allow create: if isValidId(proposalId) && isValidId(commentId) && isVerified() && isNotBlockedOrFrozen()
+          && isValidComment(incoming())
+          && incoming().id == commentId
+          && incoming().proposalId == proposalId
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/proposals/$(proposalId))
+          && (!incoming().isPosterReply ||
+            get(/databases/$(database)/documents/proposals/$(proposalId)).data.authorUid == request.auth.uid);
+        allow update: if isValidId(proposalId) && isValidId(commentId) && isVerified() && isNotBlockedOrFrozen()
+          && isValidComment(incoming())
+          && incoming().id == existing().id
+          && incoming().proposalId == existing().proposalId
+          && incoming().authorUid == existing().authorUid
+          && incoming().isPosterReply == existing().isPosterReply
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (existing().authorUid == request.auth.uid || isAdmin())
+          && exists(/databases/$(database)/documents/proposals/$(proposalId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'text', 'editCount', 'lastEditedAt', 'lastHistoryId', 'updatedAt'
+          ])
+          && isValidHistoryLink(existing(), incoming(), commentId);
+      }
+    }
+
+    // Immutable Participation Edit History (Append-Only Audit Log)
+    match /participationHistory/{historyId} {
+      allow get: if isValidId(historyId);
+      allow list: if resource.data.targetType in ['proposal', 'comment', 'candidate', 'entity'];
+      allow create: if isValidId(historyId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidParticipationHistory(incoming())
+        && incoming().id == historyId
+        && incoming().editorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          (incoming().targetType == 'proposal'
+            && exists(/databases/$(database)/documents/proposals/$(incoming().targetId))
+            && get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.authorUid == request.auth.uid
+            && incoming().version == nextEditCount(get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data)
+            && 'previousTitle' in incoming()
+            && incoming().previousTitle == get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.title
+            && incoming().previousSummary == get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.summary
+            && 'previousSteps' in incoming()
+            && incoming().previousSteps == get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.steps
+            && 'previousBallotOptions' in incoming()
+            && incoming().previousBallotOptions == get(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.ballotOptions
+            && existsAfter(/databases/$(database)/documents/proposals/$(incoming().targetId))
+            && getAfter(/databases/$(database)/documents/proposals/$(incoming().targetId)).data.lastHistoryId == historyId) ||
+          (incoming().targetType == 'comment'
+            && 'parentProposalId' in incoming()
+            && exists(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId))
+            && get(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId)).data.authorUid == request.auth.uid
+            && incoming().version == nextEditCount(get(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId)).data)
+            && incoming().previousSummary == get(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId)).data.text
+            && existsAfter(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId))
+            && getAfter(/databases/$(database)/documents/proposals/$(incoming().parentProposalId)/comments/$(incoming().targetId)).data.lastHistoryId == historyId) ||
+          (incoming().targetType == 'candidate'
+            && exists(/databases/$(database)/documents/candidates/$(incoming().targetId))
+            && get(/databases/$(database)/documents/candidates/$(incoming().targetId)).data.uid == request.auth.uid
+            && incoming().version == nextEditCount(get(/databases/$(database)/documents/candidates/$(incoming().targetId)).data)
+            && incoming().previousSummary == get(/databases/$(database)/documents/candidates/$(incoming().targetId)).data.manifesto
+            && 'previousSteps' in incoming()
+            && incoming().previousSteps == get(/databases/$(database)/documents/candidates/$(incoming().targetId)).data.steps
+            && existsAfter(/databases/$(database)/documents/candidates/$(incoming().targetId))
+            && getAfter(/databases/$(database)/documents/candidates/$(incoming().targetId)).data.lastHistoryId == historyId) ||
+          (incoming().targetType == 'entity'
+            && exists(/databases/$(database)/documents/entities/$(incoming().targetId))
+            && (get(/databases/$(database)/documents/entities/$(incoming().targetId)).data.createdBy == request.auth.uid
+              || get(/databases/$(database)/documents/entities/$(incoming().targetId)).data.leaderUid == request.auth.uid)
+            && incoming().version == nextEditCount(get(/databases/$(database)/documents/entities/$(incoming().targetId)).data)
+            && 'previousTitle' in incoming()
+            && incoming().previousTitle == get(/databases/$(database)/documents/entities/$(incoming().targetId)).data.name
+            && incoming().previousSummary == get(/databases/$(database)/documents/entities/$(incoming().targetId)).data.description
+            && existsAfter(/databases/$(database)/documents/entities/$(incoming().targetId))
+            && getAfter(/databases/$(database)/documents/entities/$(incoming().targetId)).data.lastHistoryId == historyId)
+        );
+      allow update, delete: if false;
+    }
+
+    // Force Members & Funding
+    match /forceMembers/{memberId} {
+      allow get: if isValidId(memberId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(memberId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidForceMember(incoming())
+        && isGroupNotBlocked(incoming().scopeId)
+        && incoming().id == memberId
+        && incoming().joinedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(memberId) && isVerified() && isNotBlockedOrFrozen()
+        && (existing().uid == request.auth.uid || isAdmin())
+        && isValidForceMember(incoming())
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().joinedAt == existing().joinedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['totalFundedUsd', 'role', 'displayName', 'photoURL', 'updatedAt']);
+    }
+
+    // Alirada C2P Payments (strictly owner-scoped)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isValidId(paymentId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidPaymentRecord(incoming())
+        && incoming().id == paymentId
+        && incoming().createdAt == request.time;
+    }
+
+    // Notifications (strictly recipient-scoped)
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && existing().recipientUid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+      allow create: if isValidId(notificationId) && isVerified()
+        && isValidNotification(incoming())
+        && incoming().id == notificationId
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notificationId) && isVerified()
+        && existing().recipientUid == request.auth.uid
+        && isValidNotification(incoming())
+        && incoming().id == existing().id
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().senderUid == existing().senderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+    }
+
+    // User & Content Moderation Reports
+    match /userReports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn()
+        && (existing().reporterUid == request.auth.uid
+          || isGlobalCourtMember()
+          || isApprovedAdminLead()
+          || isApprovedDelegate('moderate_users')
+          || isApprovedDelegate('moderate_groups'));
+      allow list: if isSignedIn()
+        && (resource.data.reporterUid == request.auth.uid
+          || (resource.data.status in ['open', 'resolved', 'dismissed']
+            && (isGlobalCourtMember()
+              || isApprovedAdminLead()
+              || isApprovedDelegate('moderate_users')
+              || isApprovedDelegate('moderate_groups'))));
+      allow create: if isValidId(reportId) && isVerified() && isNotBlockedOrFrozen()
+        && isValidUserReport(incoming())
+        && incoming().id == reportId
+        && incoming().reporterUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_users') || isApprovedDelegate('moderate_groups'))
+        && isValidUserReport(incoming())
+        && incoming().id == existing().id
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolutionNote', 'reviewedBy', 'reviewedByName', 'updatedAt'
+        ]);
+    }
+
+    // User Moderation (Block / Unblock / Timed Freeze)
+    match /userModeration/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.status in ['active', 'frozen', 'blocked'];
+      allow create: if isValidId(uid) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_users'))
+        && isValidUserModeration(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_users'))
+        && isValidUserModeration(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'status', 'frozenUntilMs', 'freezeDurationLabel',
+          'reason', 'updatedBy', 'updatedByName', 'updatedAt'
+        ]);
+    }
+
+    // Blocked Jurisdictions & Entities at Any Level
+    match /blockedGroups/{groupId} {
+      allow get: if isValidId(groupId);
+      allow list: if resource.data.groupType in ['jurisdiction', 'entity'];
+      allow create: if isValidId(groupId) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_groups'))
+        && isValidBlockedGroup(incoming())
+        && incoming().id == groupId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(groupId) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_groups'))
+        && isValidBlockedGroup(incoming())
+        && incoming().id == existing().id
+        && incoming().groupType == existing().groupType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'level', 'name', 'blocked', 'reason', 'updatedBy', 'updatedByName', 'updatedAt'
+        ]);
+    }
+
+    // Platform Payment Settings (Alirada C2P amount, refCode, previewToken)
+    match /platformSettings/{settingId} {
+      allow get: if settingId == 'alirada';
+      allow list: if resource.data.id == 'alirada';
+      allow create: if settingId == 'alirada' && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('manage_payments'))
+        && isValidPlatformPaymentConfig(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if settingId == 'alirada' && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('manage_payments'))
+        && isValidPlatformPaymentConfig(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'refCode', 'pointsAmount', 'previewToken',
+          'quickPayWidgetCode', 'quickPayPreviewToken',
+          'updatedBy', 'updatedByName', 'updatedAt'
+        ]);
+    }
+
+    // Leader Treasury Fundings (Public Ledger under Elected Leaders via Alirada Quick-Pay)
+    match /treasuryFundings/{fundingId} {
+      allow get: if isValidId(fundingId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(fundingId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(incoming().scopeId)
+        && isValidTreasuryFunding(incoming())
+        && incoming().id == fundingId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Leader-Only Treasury Widget Trigger & Public Cause Percentage Allocations
+    match /leaderTreasuryConfigs/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(configId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(incoming().scopeId)
+        && isValidLeaderTreasuryConfig(incoming())
+        && incoming().id == configId
+        && configId == (incoming().level + '_' + incoming().scopeId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().leaderUid == request.auth.uid
+            && 'leaderCandidateId' in incoming()
+            && 'leaderVoteId' in incoming()
+            && isValidId(incoming().leaderCandidateId)
+            && isValidId(incoming().leaderVoteId)
+            && isElectedLeaderProof(incoming(), incoming().level, incoming().scopeId))
+        );
+      allow update: if isValidId(configId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(existing().scopeId)
+        && isValidLeaderTreasuryConfig(incoming())
+        && incoming().id == existing().id
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().leaderUid == request.auth.uid
+            && 'leaderCandidateId' in incoming()
+            && 'leaderVoteId' in incoming()
+            && isValidId(incoming().leaderCandidateId)
+            && isValidId(incoming().leaderVoteId)
+            && isElectedLeaderProof(incoming(), existing().level, existing().scopeId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'scopeName', 'leaderUid', 'leaderCandidateId', 'leaderVoteId',
+              'targetAliradaUid', 'triggerEnabled', 'triggerType', 'targetLockMode',
+              'widgetCode', 'previewToken', 'causes', 'updatedBy', 'updatedByName', 'updatedAt'
+            ]))
+        );
+    }
+
+    // Admin Delegates (Created by Approved Admin Lead / Global Court; Approved or Rejected ONLY by Global Court Member)
+    match /adminDelegates/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.globalCourtStatus in ['pending', 'approved', 'rejected'];
+      allow create: if isValidId(uid) && isVerified()
+        && isValidAdminDelegate(incoming())
+        && incoming().uid == uid
+        && incoming().delegatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isGlobalCourtMember() ||
+          (isApprovedAdminLead() && incoming().globalCourtStatus == 'pending')
+        );
+      allow update: if isValidId(uid) && isVerified()
+        && isValidAdminDelegate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isGlobalCourtMember() ||
+          (isApprovedAdminLead()
+            && incoming().globalCourtStatus == 'pending'
+            && incoming().delegatedBy == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'universalId', 'delegatedBy',
+              'delegatedByName', 'tasks', 'globalCourtStatus', 'updatedAt'
+            ]))
+        );
+    }
+
+    // Admin Panel Leader Global Court Approvals (Approved or Rejected ONLY by Global Court Member)
+    match /adminLeadApprovals/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.globalCourtStatus in ['pending', 'approved', 'rejected'];
+      allow create: if isValidId(uid) && isVerified()
+        && isValidAdminLeadApproval(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isGlobalCourtMember() ||
+          (incoming().uid == request.auth.uid && incoming().globalCourtStatus == 'pending')
+        );
+      allow update: if isValidId(uid) && isVerified()
+        && isValidAdminLeadApproval(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isGlobalCourtMember() ||
+          (existing().uid == request.auth.uid
+            && existing().globalCourtStatus != 'approved'
+            && incoming().globalCourtStatus == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'universalId', 'candidateId', 'globalCourtStatus', 'updatedAt'
+            ]))
+        );
+    }
+
+    // Verified Global Court Seats (National & Global Elected Leaders)
+    match /globalCourtSeats/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.level in ['global', 'national'];
+      allow create: if isValidId(uid) && isVerified() && isOwner(uid)
+        && isValidGlobalCourtSeat(incoming())
+        && isGlobalCourtMemberProof(incoming().candidateId, incoming().voteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isVerified() && isOwner(uid)
+        && isValidGlobalCourtSeat(incoming())
+        && isGlobalCourtMemberProof(incoming().candidateId, incoming().voteId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+    }
+  }
+}

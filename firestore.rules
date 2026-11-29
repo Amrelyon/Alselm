@@ -442,7 +442,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
         && (!('provider' in data) || data.provider == 'alirada')
-        && data.purpose in ['candidacy_fee', 'force_funding']
+        && data.purpose in ['candidacy_fee', 'force_funding', 'leader_treasury']
         && isValidLevel(data.level)
         && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
         && data.amountUsd is number && data.amountUsd >= 1 && data.amountUsd <= 1000000
@@ -643,8 +643,8 @@ service cloud.firestore {
           'id', 'level', 'scopeId', 'scopeName', 'leaderUid', 'leaderName',
           'leaderPhoto', 'leaderAliradaUid', 'funderUid', 'funderName',
           'funderPhoto', 'funderUniversalId', 'funderAliradaUid', 'amountPts',
-          'currency', 'widgetCode', 'transactionId', 'orderNumber', 'note',
-          'status', 'createdAt'
+          'currency', 'widgetCode', 'transactionId', 'orderNumber', 'triggerSource',
+          'note', 'status', 'createdAt'
         ])
         && isValidId(data.id)
         && isValidLevel(data.level)
@@ -664,9 +664,44 @@ service cloud.firestore {
         && data.widgetCode is string && data.widgetCode.size() >= 2 && data.widgetCode.size() <= 64
         && data.transactionId is string && data.transactionId.size() >= 1 && data.transactionId.size() <= 128
         && (!('orderNumber' in data) || (data.orderNumber is string && data.orderNumber.size() <= 128))
+        && (!('triggerSource' in data) || (data.triggerSource is string && data.triggerSource.size() <= 40))
         && (!('note' in data) || (data.note is string && data.note.size() <= 300))
         && data.status == 'COMPLETED'
         && data.createdAt is timestamp;
+    }
+
+    function isValidLeaderTreasuryConfig(data) {
+      return data.keys().hasAll([
+          'id', 'level', 'scopeId', 'scopeName', 'leaderUid', 'targetAliradaUid',
+          'triggerEnabled', 'triggerType', 'targetLockMode', 'causes',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'level', 'scopeId', 'scopeName', 'leaderUid',
+          'leaderCandidateId', 'leaderVoteId', 'targetAliradaUid',
+          'triggerEnabled', 'triggerType', 'targetLockMode',
+          'widgetCode', 'previewToken', 'causes',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidLevel(data.level)
+        && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
+        && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
+        && isValidId(data.leaderUid)
+        && (!('leaderCandidateId' in data) || (data.leaderCandidateId is string && data.leaderCandidateId.size() <= 260))
+        && (!('leaderVoteId' in data) || (data.leaderVoteId is string && data.leaderVoteId.size() <= 300))
+        && data.targetAliradaUid is string && data.targetAliradaUid.size() <= 64
+        && data.triggerEnabled is bool
+        && data.triggerType in ['target_uid_p2p', 'on_success', 'on_trigger']
+        && data.targetLockMode in ['flexible', 'locked']
+        && (!('widgetCode' in data) || (data.widgetCode is string && data.widgetCode.size() >= 2 && data.widgetCode.size() <= 64))
+        && (!('previewToken' in data) || (data.previewToken is string && data.previewToken.size() >= 10 && data.previewToken.size() <= 4000))
+        && data.causes is list && data.causes.size() >= 1 && data.causes.size() <= 20
+        && data.causes[0] is map
+        && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidAdminDelegate(data) {
@@ -1367,6 +1402,50 @@ service cloud.firestore {
         && incoming().id == fundingId
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // Leader-Only Treasury Widget Trigger & Public Cause Percentage Allocations
+    match /leaderTreasuryConfigs/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
+      allow create: if isValidId(configId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(incoming().scopeId)
+        && isValidLeaderTreasuryConfig(incoming())
+        && incoming().id == configId
+        && configId == (incoming().level + '_' + incoming().scopeId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().leaderUid == request.auth.uid
+            && 'leaderCandidateId' in incoming()
+            && 'leaderVoteId' in incoming()
+            && isValidId(incoming().leaderCandidateId)
+            && isValidId(incoming().leaderVoteId)
+            && isElectedLeaderProof(incoming(), incoming().level, incoming().scopeId))
+        );
+      allow update: if isValidId(configId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(existing().scopeId)
+        && isValidLeaderTreasuryConfig(incoming())
+        && incoming().id == existing().id
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().leaderUid == request.auth.uid
+            && 'leaderCandidateId' in incoming()
+            && 'leaderVoteId' in incoming()
+            && isValidId(incoming().leaderCandidateId)
+            && isValidId(incoming().leaderVoteId)
+            && isElectedLeaderProof(incoming(), existing().level, existing().scopeId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'scopeName', 'leaderUid', 'leaderCandidateId', 'leaderVoteId',
+              'targetAliradaUid', 'triggerEnabled', 'triggerType', 'targetLockMode',
+              'widgetCode', 'previewToken', 'causes', 'updatedBy', 'updatedByName', 'updatedAt'
+            ]))
+        );
     }
 
     // Admin Delegates (Created by Approved Admin Lead / Global Court; Approved or Rejected ONLY by Global Court Member)

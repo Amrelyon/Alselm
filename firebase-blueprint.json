@@ -250,7 +250,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "provider": { "type": "string", "enum": ["alirada"] },
-        "purpose": { "type": "string", "enum": ["candidacy_fee", "force_funding"] },
+        "purpose": { "type": "string", "enum": ["candidacy_fee", "force_funding", "leader_treasury"] },
         "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
         "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "amountUsd": { "type": "number" },
@@ -528,6 +528,7 @@
         "widgetCode": { "type": "string", "minLength": 2, "maxLength": 64 },
         "transactionId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "orderNumber": { "type": "string", "maxLength": 128 },
+        "triggerSource": { "type": "string", "maxLength": 40 },
         "note": { "type": "string", "maxLength": 300 },
         "status": { "type": "string", "enum": ["COMPLETED"] },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -536,6 +537,36 @@
         "id", "level", "scopeId", "scopeName", "leaderUid", "leaderName",
         "funderUid", "funderName", "funderAliradaUid", "amountPts",
         "currency", "widgetCode", "transactionId", "status", "createdAt"
+      ]
+    },
+    "LeaderTreasuryConfig": {
+      "title": "LeaderTreasuryConfig",
+      "description": "Leader-managed Alirada Target UID payment trigger widget config and percentage allocations across causes including Force Funding.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
+        "scopeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "scopeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "leaderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leaderCandidateId": { "type": "string", "maxLength": 260 },
+        "leaderVoteId": { "type": "string", "maxLength": 300 },
+        "targetAliradaUid": { "type": "string", "maxLength": 64 },
+        "triggerEnabled": { "type": "boolean" },
+        "triggerType": { "type": "string", "enum": ["target_uid_p2p", "on_success", "on_trigger"] },
+        "targetLockMode": { "type": "string", "enum": ["flexible", "locked"] },
+        "widgetCode": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "previewToken": { "type": "string", "minLength": 10, "maxLength": 4000 },
+        "causes": { "type": "array", "description": "List of Leader funding causes including Force Funding and percentage shares." },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "level", "scopeId", "scopeName", "leaderUid", "targetAliradaUid",
+        "triggerEnabled", "triggerType", "targetLockMode", "causes",
+        "updatedBy", "updatedByName", "createdAt", "updatedAt"
       ]
     }
   },
@@ -582,7 +613,7 @@
     },
     "/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/PaymentRecord" },
-      "description": "Alirada C2P payment records for candidate fees."
+      "description": "Alirada C2P payment records for candidate fees and treasury contributions."
     },
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },
@@ -631,6 +662,10 @@
     "/treasuryFundings/{fundingId}": {
       "schema": { "$ref": "#/entities/TreasuryFunding" },
       "description": "Immutable treasury funding ledger grouped under elected Leaders via Alirada Quick-Pay."
+    },
+    "/leaderTreasuryConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/LeaderTreasuryConfig" },
+      "description": "Elected Leader payment trigger widget configuration and public cause percentage allocations."
     }
   }
 }

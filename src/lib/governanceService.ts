@@ -29,6 +29,9 @@ import {
   GovernanceLevel,
   GuideStep,
   Jurisdiction,
+  LeaderCauseDepartment,
+  LeaderFundingCause,
+  LeaderTreasuryConfig,
   ModerationReportReason,
   NotificationItem,
   ParticipationHistoryEntry,
@@ -765,6 +768,132 @@ export async function joinOrFundForce(params: {
   }
 }
 
+export const DEFAULT_FORCE_CAUSE: LeaderFundingCause = {
+  id: 'force_funding',
+  title: 'Force Funding',
+  department: 'Force',
+  description: 'Civic Force enforcement operations, personnel readiness, and equipment.',
+  percentage: 25,
+  isForce: true,
+};
+
+export function getEffectiveLeaderCauses(
+  config?: LeaderTreasuryConfig | null
+): LeaderFundingCause[] {
+  const existing = Array.isArray(config?.causes) ? config!.causes : [];
+  if (existing.length === 0) {
+    return [{ ...DEFAULT_FORCE_CAUSE }];
+  }
+  const hasForce = existing.some((c) => c.isForce || c.id === 'force_funding');
+  const normalized = existing.slice(0, 20).map((c, idx) => ({
+    id: String(c.id || `cause_${idx + 1}`).slice(0, 64),
+    title: String(c.title || 'Project').slice(0, 120),
+    department: (c.department || (c.isForce ? 'Force' : 'General')) as LeaderCauseDepartment,
+    ...(c.description ? { description: String(c.description).slice(0, 300) } : {}),
+    percentage: Math.max(0, Math.min(100, Number(c.percentage) || 0)),
+    ...(c.isForce || c.id === 'force_funding' ? { isForce: true } : {}),
+  }));
+  if (!hasForce) {
+    return [{ ...DEFAULT_FORCE_CAUSE, percentage: 0 }, ...normalized].slice(0, 20);
+  }
+  return normalized;
+}
+
+export async function saveLeaderTreasuryConfig(params: {
+  level: GovernanceLevel;
+  scopeId: string;
+  scopeName: string;
+  leaderUid: string;
+  leaderCandidateId?: string;
+  leaderVoteId?: string;
+  targetAliradaUid: string;
+  triggerEnabled: boolean;
+  triggerType: 'target_uid_p2p' | 'on_success' | 'on_trigger';
+  targetLockMode: 'flexible' | 'locked';
+  widgetCode?: string;
+  previewToken?: string;
+  causes: LeaderFundingCause[];
+  actor: UserProfile;
+}): Promise<void> {
+  const configId = `${params.level}_${params.scopeId}`.slice(0, 300);
+  const ref = doc(db, 'leaderTreasuryConfigs', configId);
+
+  const sanitizedCauses = params.causes
+    .filter((c) => c.title.trim() || c.isForce || c.id === 'force_funding')
+    .slice(0, 20)
+    .map((c, idx) => {
+      const pct = Math.round(Math.max(0, Math.min(100, Number(c.percentage) || 0)) * 100) / 100;
+      const item: LeaderFundingCause = {
+        id: (c.isForce || c.id === 'force_funding' ? 'force_funding' : c.id || `cause_${idx + 1}`)
+          .replace(/[^a-zA-Z0-9_\-]/g, '_')
+          .slice(0, 64),
+        title: (c.title.trim() || (c.isForce ? 'Force Funding' : 'Leader Cause')).slice(0, 120),
+        department: c.department || (c.isForce ? 'Force' : 'General'),
+        percentage: pct,
+      };
+      if (c.description?.trim()) {
+        item.description = c.description.trim().slice(0, 300);
+      }
+      if (c.isForce || item.id === 'force_funding') {
+        item.isForce = true;
+      }
+      return item;
+    });
+
+  const hasForce = sanitizedCauses.some((c) => c.isForce || c.id === 'force_funding');
+  const finalCauses = hasForce
+    ? sanitizedCauses
+    : [{ ...DEFAULT_FORCE_CAUSE, percentage: 0 }, ...sanitizedCauses].slice(0, 20);
+
+  const totalPct =
+    Math.round(finalCauses.reduce((sum, c) => sum + c.percentage, 0) * 100) / 100;
+  if (totalPct > 100.001) {
+    throw new Error(`Total cause allocation (${totalPct}%) cannot exceed 100%.`);
+  }
+
+  try {
+    const snap = await getDoc(ref);
+    const payload: Record<string, unknown> = {
+      scopeName: params.scopeName.trim().slice(0, 120) || params.scopeId.slice(0, 120),
+      leaderUid: params.leaderUid.slice(0, 128),
+      targetAliradaUid: params.targetAliradaUid.trim().slice(0, 64),
+      triggerEnabled: Boolean(params.triggerEnabled),
+      triggerType: params.triggerType,
+      targetLockMode: params.targetLockMode,
+      causes: finalCauses,
+      updatedBy: params.actor.uid,
+      updatedByName: params.actor.displayName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.leaderCandidateId) {
+      payload.leaderCandidateId = params.leaderCandidateId.slice(0, 260);
+    }
+    if (params.leaderVoteId) {
+      payload.leaderVoteId = params.leaderVoteId.slice(0, 300);
+    }
+    if (params.widgetCode && params.widgetCode.trim().length >= 2) {
+      payload.widgetCode = params.widgetCode.trim().slice(0, 64);
+    }
+    if (params.previewToken && params.previewToken.trim().length >= 10) {
+      payload.previewToken = params.previewToken.trim().slice(0, 4000);
+    }
+
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        id: configId,
+        level: params.level,
+        scopeId: params.scopeId.slice(0, 128),
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `leaderTreasuryConfigs/${configId}`);
+  }
+}
+
 export async function recordLeaderTreasuryFunding(params: {
   level: GovernanceLevel;
   scopeId: string;
@@ -779,8 +908,8 @@ export async function recordLeaderTreasuryFunding(params: {
   widgetCode: string;
   transactionId: string;
   orderNumber?: string;
+  triggerSource?: string;
   note?: string;
-  existingForceMember?: ForceMember;
 }): Promise<TreasuryFunding> {
   const cleanAmount = Math.max(1, Math.min(1000000, Math.round(Number(params.amountPts) || 1)));
   const cleanFunderAliradaUid = (params.funderAliradaUid || params.funder.aliradaUid || '').trim().slice(0, 64);
@@ -790,9 +919,6 @@ export async function recordLeaderTreasuryFunding(params: {
 
   const fundingId = makeId('tfund');
   const paymentId = makeId('pay');
-  const forceMemberId = `${params.level}_${params.scopeId}_${params.funder.uid}`
-    .replace(/[^a-zA-Z0-9_\-]/g, '_')
-    .slice(0, 260);
 
   const fundingPayload: Record<string, unknown> = {
     id: fundingId,
@@ -820,13 +946,16 @@ export async function recordLeaderTreasuryFunding(params: {
     params.funder.universalId || generateUniversalId(params.funder.uid)
   ).slice(0, 32);
   if (params.orderNumber) fundingPayload.orderNumber = params.orderNumber.trim().slice(0, 128);
+  if (params.triggerSource?.trim()) {
+    fundingPayload.triggerSource = params.triggerSource.trim().slice(0, 40);
+  }
   if (params.note?.trim()) fundingPayload.note = params.note.trim().slice(0, 300);
 
   const paymentPayload: Record<string, unknown> = {
     id: paymentId,
     uid: params.funder.uid,
     provider: 'alirada',
-    purpose: 'force_funding',
+    purpose: 'leader_treasury',
     level: params.level,
     scopeId: params.scopeId.slice(0, 128),
     amountUsd: cleanAmount,
@@ -844,29 +973,6 @@ export async function recordLeaderTreasuryFunding(params: {
   const batch = writeBatch(db);
   batch.set(doc(db, 'treasuryFundings', fundingId), fundingPayload);
   batch.set(doc(db, 'payments', paymentId), paymentPayload);
-
-  const forceRef = doc(db, 'forceMembers', forceMemberId);
-  if (params.existingForceMember) {
-    batch.update(forceRef, {
-      totalFundedUsd: (params.existingForceMember.totalFundedUsd || 0) + cleanAmount,
-      displayName: params.funder.displayName.slice(0, 120),
-      updatedAt: serverTimestamp(),
-    });
-  } else {
-    const forcePayload: Record<string, unknown> = {
-      id: forceMemberId,
-      level: params.level,
-      scopeId: params.scopeId.slice(0, 128),
-      uid: params.funder.uid,
-      displayName: params.funder.displayName.slice(0, 120),
-      role: 'member',
-      totalFundedUsd: cleanAmount,
-      joinedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (params.funder.photoURL) forcePayload.photoURL = params.funder.photoURL.slice(0, 1000);
-    batch.set(forceRef, forcePayload);
-  }
 
   try {
     await batch.commit();
