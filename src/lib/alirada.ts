@@ -407,7 +407,11 @@ export async function openAliradaQuickPayWidget(
 
     const handleTriggerMessage = (event: MessageEvent) => {
       if (!event.data || event.data.type !== 'ALIRADA_WIDGET_TRIGGER') return;
-      const p = (event.data.payload || {}) as AliradaWidgetTriggerPayload;
+      const p = (
+        event.data.payload && typeof event.data.payload === 'object'
+          ? event.data.payload
+          : event.data
+      ) as AliradaWidgetTriggerPayload;
       finishSuccess(p, 'ALIRADA_WIDGET_TRIGGER');
     };
 

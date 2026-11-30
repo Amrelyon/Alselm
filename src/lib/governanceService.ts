@@ -628,7 +628,12 @@ export async function recordAliradaPayment(params: {
   externalOrderId: string;
   uid: string;
 }): Promise<PaymentRecord> {
-  const paymentId = makeId('pay');
+  const safeOrderKey = (params.orderNumber || params.orderId || params.externalOrderId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]/g, '_');
+  const paymentId = safeOrderKey
+    ? `pay_${params.uid}_${safeOrderKey}`.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128)
+    : makeId('pay');
   const payload: Record<string, unknown> = {
     id: paymentId,
     uid: params.uid,
@@ -648,7 +653,12 @@ export async function recordAliradaPayment(params: {
     payload.aliradaOrderNumber = String(params.orderNumber).slice(0, 128);
   }
   try {
-    await setDoc(doc(db, 'payments', paymentId), payload);
+    const ref = doc(db, 'payments', paymentId);
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      return existingSnap.data() as PaymentRecord;
+    }
+    await setDoc(ref, payload);
     return {
       ...(payload as unknown as PaymentRecord),
       createdAt: new Date().toISOString(),
@@ -909,7 +919,39 @@ export async function saveLeaderTreasuryConfig(params: {
   }
 }
 
-export async function recordLeaderTreasuryFunding(params: {
+export function buildTreasuryFundingId(
+  level: GovernanceLevel,
+  scopeId: string,
+  txOrOrderKey: string
+): string {
+  const cleanScope = scopeId.trim().replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 40);
+  const cleanTx = txOrOrderKey.trim().replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 70);
+  return `tfund_${level}_${cleanScope}_${cleanTx || Date.now().toString(36)}`
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .slice(0, 128);
+}
+
+function normalizeTxMatch(val?: string): string {
+  return (val || '').trim().toLowerCase();
+}
+
+function findMatchingExistingFunding(
+  candidates: TreasuryFunding[],
+  transactionId: string,
+  orderNumber?: string
+): TreasuryFunding | undefined {
+  const targetTx = normalizeTxMatch(transactionId);
+  const targetOrder = normalizeTxMatch(orderNumber);
+  return candidates.find((item) => {
+    const itemTx = normalizeTxMatch(item.transactionId);
+    const itemOrder = normalizeTxMatch(item.orderNumber);
+    if (targetTx && (itemTx === targetTx || (itemOrder && itemOrder === targetTx))) return true;
+    if (targetOrder && (itemOrder === targetOrder || itemTx === targetOrder)) return true;
+    return false;
+  });
+}
+
+export async function submitPendingTreasuryFunding(params: {
   level: GovernanceLevel;
   scopeId: string;
   scopeName: string;
@@ -927,15 +969,60 @@ export async function recordLeaderTreasuryFunding(params: {
   serviceType?: string;
   clientInfoSummary?: string;
   note?: string;
+  existingLevelFundings?: TreasuryFunding[];
 }): Promise<TreasuryFunding> {
   const cleanAmount = Math.max(1, Math.min(1000000, Math.round(Number(params.amountPts) || 1)));
-  const cleanFunderAliradaUid = (params.funderAliradaUid || params.funder.aliradaUid || '').trim().slice(0, 64);
+  const cleanFunderAliradaUid = (params.funderAliradaUid || params.funder.aliradaUid || '')
+    .trim()
+    .slice(0, 64);
   if (!cleanFunderAliradaUid) {
-    throw new Error('Your Alirada UID is required before recording platform funding.');
+    throw new Error('Your Alirada UID is required before submitting platform funding.');
   }
 
-  const fundingId = makeId('tfund');
-  const paymentId = makeId('pay');
+  const cleanTxId = params.transactionId.trim().slice(0, 128);
+  const cleanOrderNum = params.orderNumber?.trim().slice(0, 128) || '';
+  const fundingId = buildTreasuryFundingId(
+    params.level,
+    params.scopeId,
+    cleanOrderNum || cleanTxId
+  );
+
+  // Check in-memory and live Firestore records so the same transaction can never be duplicated
+  const localMatch = params.existingLevelFundings
+    ? findMatchingExistingFunding(params.existingLevelFundings, cleanTxId, cleanOrderNum)
+    : undefined;
+  if (localMatch) {
+    if (localMatch.status === 'COMPLETED') {
+      throw new Error(
+        `Payment reference "${cleanOrderNum || cleanTxId}" has already been confirmed by the Receiver. Duplicate entries are blocked.`
+      );
+    }
+    if (localMatch.status === 'PENDING') {
+      throw new Error(
+        `Payment reference "${cleanOrderNum || cleanTxId}" is already submitted and awaiting Receiver confirmation.`
+      );
+    }
+  }
+
+  const ref = doc(db, 'treasuryFundings', fundingId);
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as TreasuryFunding;
+      if (existingData.status === 'COMPLETED') {
+        throw new Error(
+          `Payment reference "${cleanOrderNum || cleanTxId}" has already been confirmed by the Receiver. Duplicate entries are blocked.`
+        );
+      }
+      if (existingData.status === 'PENDING') {
+        throw new Error(
+          `Payment reference "${cleanOrderNum || cleanTxId}" is already submitted and awaiting Receiver confirmation.`
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('already')) throw err;
+  }
 
   const fundingPayload: Record<string, unknown> = {
     id: fundingId,
@@ -947,22 +1034,24 @@ export async function recordLeaderTreasuryFunding(params: {
     funderUid: params.funder.uid,
     funderName: params.funder.displayName.slice(0, 120),
     funderAliradaUid: cleanFunderAliradaUid,
+    funderUniversalId: (params.funder.universalId || generateUniversalId(params.funder.uid)).slice(
+      0,
+      32
+    ),
     amountPts: cleanAmount,
     currency: 'PTS',
     widgetCode: params.widgetCode.trim().slice(0, 64),
-    transactionId: params.transactionId.trim().slice(0, 128),
-    status: 'COMPLETED',
+    transactionId: cleanTxId,
+    status: 'PENDING',
     createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
   if (params.leaderPhoto) fundingPayload.leaderPhoto = params.leaderPhoto.slice(0, 1000);
   if (params.leaderAliradaUid) {
     fundingPayload.leaderAliradaUid = params.leaderAliradaUid.trim().slice(0, 64);
   }
   if (params.funder.photoURL) fundingPayload.funderPhoto = params.funder.photoURL.slice(0, 1000);
-  fundingPayload.funderUniversalId = (
-    params.funder.universalId || generateUniversalId(params.funder.uid)
-  ).slice(0, 32);
-  if (params.orderNumber) fundingPayload.orderNumber = params.orderNumber.trim().slice(0, 128);
+  if (cleanOrderNum) fundingPayload.orderNumber = cleanOrderNum;
   if (params.triggerSource?.trim()) {
     fundingPayload.triggerSource = params.triggerSource.trim().slice(0, 40);
   }
@@ -974,35 +1063,287 @@ export async function recordLeaderTreasuryFunding(params: {
   }
   if (params.note?.trim()) fundingPayload.note = params.note.trim().slice(0, 300);
 
-  const paymentPayload: Record<string, unknown> = {
-    id: paymentId,
-    uid: params.funder.uid,
-    provider: 'alirada',
-    purpose: 'leader_treasury',
-    level: params.level,
-    scopeId: params.scopeId.slice(0, 128),
-    amountUsd: cleanAmount,
-    currency: 'PTS',
-    orderId: params.transactionId.trim().slice(0, 128),
-    aliradaRefCode: params.widgetCode.trim().slice(0, 64),
-    externalOrderId: fundingId,
-    status: 'COMPLETED',
-    createdAt: serverTimestamp(),
-  };
-  if (params.orderNumber) {
-    paymentPayload.aliradaOrderNumber = params.orderNumber.trim().slice(0, 128);
-  }
-
   const batch = writeBatch(db);
-  batch.set(doc(db, 'treasuryFundings', fundingId), fundingPayload);
-  batch.set(doc(db, 'payments', paymentId), paymentPayload);
+  batch.set(ref, fundingPayload);
+
+  // Notify the Receiver (elected Leader) so only the Receiver can confirm the payment
+  if (params.leaderUid && params.leaderUid !== params.funder.uid) {
+    const notifId = makeId('notif');
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      recipientUid: params.leaderUid,
+      senderUid: params.funder.uid,
+      senderName: params.funder.displayName.slice(0, 120),
+      type: 'treasury_payment_pending',
+      title: `Confirm Treasury Payment (${cleanAmount.toLocaleString()} PTS)`,
+      message: `${params.funder.displayName} (Alirada UID: ${cleanFunderAliradaUid}) submitted ${cleanAmount.toLocaleString()} PTS for ${params.scopeName}. Ref: ${cleanOrderNum || cleanTxId}. Only you as the Receiver can confirm it.`,
+      level: params.level,
+      scopeId: params.scopeId.slice(0, 128),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  }
 
   try {
     await batch.commit();
     return {
       ...(fundingPayload as unknown as TreasuryFunding),
       createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
     };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `treasuryFundings/${fundingId}`);
+  }
+}
+
+export async function confirmTreasuryFundingByReceiver(params: {
+  funding: TreasuryFunding;
+  receiver: UserProfile;
+  confirmedAmountPts?: number;
+  note?: string;
+}): Promise<void> {
+  if (params.receiver.uid !== params.funding.leaderUid) {
+    throw new Error('Only the receiving Leader can confirm this payment.');
+  }
+  const ref = doc(db, 'treasuryFundings', params.funding.id);
+  const cleanAmount = Math.max(
+    1,
+    Math.min(1000000, Math.round(Number(params.confirmedAmountPts ?? params.funding.amountPts) || 1))
+  );
+
+  try {
+    const liveSnap = await getDoc(ref);
+    if (!liveSnap.exists()) {
+      throw new Error('Payment record could not be found.');
+    }
+    const liveData = liveSnap.data() as TreasuryFunding;
+    if (liveData.leaderUid !== params.receiver.uid) {
+      throw new Error('Only the receiving Leader can confirm this payment.');
+    }
+    if (liveData.status !== 'PENDING') {
+      throw new Error(
+        liveData.status === 'COMPLETED'
+          ? 'This payment has already been confirmed.'
+          : 'This payment has already been rejected.'
+      );
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      amountPts: cleanAmount,
+      status: 'COMPLETED',
+      confirmedByUid: params.receiver.uid,
+      confirmedByName: params.receiver.displayName.slice(0, 120),
+      confirmedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    const finalNote = params.note?.trim() || params.funding.note?.trim();
+    if (finalNote) {
+      updatePayload.note = finalNote.slice(0, 300);
+    }
+
+    const batch = writeBatch(db);
+    batch.update(ref, updatePayload);
+
+    if (
+      params.funding.funderUid &&
+      params.funding.funderUid !== params.receiver.uid &&
+      !params.funding.funderUid.startsWith('external_')
+    ) {
+      const notifId = makeId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientUid: params.funding.funderUid,
+        senderUid: params.receiver.uid,
+        senderName: params.receiver.displayName.slice(0, 120),
+        type: 'treasury_payment_confirmed',
+        title: `Treasury Payment Confirmed (${cleanAmount.toLocaleString()} PTS)`,
+        message: `${params.receiver.displayName} confirmed receipt of your ${cleanAmount.toLocaleString()} PTS transfer for ${params.funding.scopeName} (Ref: ${params.funding.orderNumber || params.funding.transactionId}).`,
+        level: params.funding.level,
+        scopeId: params.funding.scopeId.slice(0, 128),
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('confirm')) throw error;
+    if (error instanceof Error && error.message.includes('rejected')) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, `treasuryFundings/${params.funding.id}`);
+  }
+}
+
+export async function rejectTreasuryFundingByReceiver(params: {
+  funding: TreasuryFunding;
+  actor: UserProfile;
+  rejectionNote?: string;
+  allowAdminVoid?: boolean;
+}): Promise<void> {
+  const isReceiver = params.actor.uid === params.funding.leaderUid;
+  if (!isReceiver && !params.allowAdminVoid) {
+    throw new Error('Only the receiving Leader can reject this payment.');
+  }
+  const ref = doc(db, 'treasuryFundings', params.funding.id);
+  try {
+    const updatePayload: Record<string, unknown> = {
+      status: 'REJECTED',
+      rejectedByUid: params.actor.uid,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.rejectionNote?.trim()) {
+      updatePayload.rejectionNote = params.rejectionNote.trim().slice(0, 300);
+    }
+
+    const batch = writeBatch(db);
+    batch.update(ref, updatePayload);
+
+    if (
+      params.funding.status === 'PENDING' &&
+      params.funding.funderUid &&
+      params.funding.funderUid !== params.actor.uid &&
+      !params.funding.funderUid.startsWith('external_')
+    ) {
+      const notifId = makeId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        recipientUid: params.funding.funderUid,
+        senderUid: params.actor.uid,
+        senderName: params.actor.displayName.slice(0, 120),
+        type: 'treasury_payment_rejected',
+        title: `Treasury Payment Not Confirmed (${params.funding.scopeName})`,
+        message: `${params.actor.displayName} marked your pending ${params.funding.amountPts.toLocaleString()} PTS submission (Ref: ${params.funding.orderNumber || params.funding.transactionId}) as not received / rejected.${params.rejectionNote?.trim() ? ` Note: ${params.rejectionNote.trim()}` : ''}`,
+        level: params.funding.level,
+        scopeId: params.funding.scopeId.slice(0, 128),
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `treasuryFundings/${params.funding.id}`);
+  }
+}
+
+export async function confirmDirectTreasuryReceiptByReceiver(params: {
+  level: GovernanceLevel;
+  scopeId: string;
+  scopeName: string;
+  receiver: UserProfile;
+  leaderAliradaUid?: string;
+  funderProfile?: UserProfile;
+  funderAliradaUid: string;
+  amountPts: number;
+  widgetCode: string;
+  transactionId: string;
+  note?: string;
+  existingLevelFundings?: TreasuryFunding[];
+}): Promise<{ mode: 'confirmed_existing' | 'created_confirmed'; fundingId: string }> {
+  const cleanTx = params.transactionId.trim().slice(0, 128);
+  const cleanFunderAliradaUid = params.funderAliradaUid.trim().slice(0, 64);
+  if (!cleanTx) {
+    throw new Error('Alirada Transaction / Order ID is required to prevent duplicate receipts.');
+  }
+  if (!cleanFunderAliradaUid) {
+    throw new Error('Funder Alirada UID is required.');
+  }
+
+  // Deduplicate against any existing entry with the same transactionId / orderNumber
+  const localMatch = params.existingLevelFundings
+    ? findMatchingExistingFunding(params.existingLevelFundings, cleanTx, cleanTx)
+    : undefined;
+  if (localMatch) {
+    if (localMatch.status === 'COMPLETED') {
+      throw new Error(
+        `Transaction "${cleanTx}" is already confirmed in ${params.scopeName}'s Treasury. Duplicate confirmation is blocked.`
+      );
+    }
+    if (localMatch.status === 'PENDING') {
+      await confirmTreasuryFundingByReceiver({
+        funding: localMatch,
+        receiver: params.receiver,
+        confirmedAmountPts: params.amountPts,
+        note: params.note,
+      });
+      return { mode: 'confirmed_existing', fundingId: localMatch.id };
+    }
+  }
+
+  const fundingId = buildTreasuryFundingId(params.level, params.scopeId, cleanTx);
+  const ref = doc(db, 'treasuryFundings', fundingId);
+
+  try {
+    const liveSnap = await getDoc(ref);
+    if (liveSnap.exists()) {
+      const existingData = liveSnap.data() as TreasuryFunding;
+      if (existingData.status === 'COMPLETED') {
+        throw new Error(
+          `Transaction "${cleanTx}" is already confirmed in ${params.scopeName}'s Treasury.`
+        );
+      }
+      if (existingData.status === 'PENDING') {
+        await confirmTreasuryFundingByReceiver({
+          funding: existingData,
+          receiver: params.receiver,
+          confirmedAmountPts: params.amountPts,
+          note: params.note,
+        });
+        return { mode: 'confirmed_existing', fundingId };
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('already') || err.message.includes('blocked'))) {
+      throw err;
+    }
+  }
+
+  const cleanAmount = Math.max(1, Math.min(1000000, Math.round(Number(params.amountPts) || 1)));
+  const safeExternalFunderId = `external_${cleanFunderAliradaUid
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .slice(0, 48)}`;
+
+  const payload: Record<string, unknown> = {
+    id: fundingId,
+    level: params.level,
+    scopeId: params.scopeId.slice(0, 128),
+    scopeName: params.scopeName.slice(0, 120),
+    leaderUid: params.receiver.uid,
+    leaderName: params.receiver.displayName.slice(0, 120),
+    funderUid: params.funderProfile?.uid || safeExternalFunderId,
+    funderName: (
+      params.funderProfile?.displayName || `Alirada ${cleanFunderAliradaUid}`
+    ).slice(0, 120),
+    funderAliradaUid: cleanFunderAliradaUid,
+    amountPts: cleanAmount,
+    currency: 'PTS',
+    widgetCode: params.widgetCode.trim().slice(0, 64),
+    transactionId: cleanTx,
+    orderNumber: cleanTx,
+    triggerSource: 'receiver_direct',
+    status: 'COMPLETED',
+    confirmedByUid: params.receiver.uid,
+    confirmedByName: params.receiver.displayName.slice(0, 120),
+    confirmedAt: serverTimestamp(),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.receiver.photoURL) payload.leaderPhoto = params.receiver.photoURL.slice(0, 1000);
+  if (params.leaderAliradaUid) {
+    payload.leaderAliradaUid = params.leaderAliradaUid.trim().slice(0, 64);
+  }
+  if (params.funderProfile?.photoURL) {
+    payload.funderPhoto = params.funderProfile.photoURL.slice(0, 1000);
+  }
+  if (params.funderProfile) {
+    payload.funderUniversalId = (
+      params.funderProfile.universalId || generateUniversalId(params.funderProfile.uid)
+    ).slice(0, 32);
+  }
+  if (params.note?.trim()) payload.note = params.note.trim().slice(0, 300);
+
+  try {
+    await setDoc(ref, payload);
+    return { mode: 'created_confirmed', fundingId };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `treasuryFundings/${fundingId}`);
   }

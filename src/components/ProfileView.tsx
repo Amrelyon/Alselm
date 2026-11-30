@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
-import { Check, CheckCircle2, Compass, Copy, Fingerprint, Globe2, Lock, LogOut, MapPin, Receipt, Save, Shield, User, UserMinus, Users, Wallet, XCircle } from 'lucide-react';
+import { Check, CheckCircle2, Clock, Compass, Copy, Fingerprint, Globe2, Lock, LogOut, MapPin, Receipt, Save, Shield, User, UserMinus, Users, Wallet, XCircle } from 'lucide-react';
 import { fallbackBoundsForLevel, isPointInBounds, normalizeBoundsLiteral } from '../lib/geoUtils';
 import {
   completeApprovedFamilyJoin,
+  confirmTreasuryFundingByReceiver,
   createJurisdiction,
   ensureSeededFamilyDoc,
   getFamilyMemberBreakdown,
   getMemberActivityStatus,
+  rejectTreasuryFundingByReceiver,
   repairJurisdictionTerritory,
   requestJoinFamily,
   requestRemoveFamilyMember,
@@ -23,6 +25,7 @@ import {
   Jurisdiction,
   PaymentRecord,
   PlatformPaymentConfig,
+  TreasuryFunding,
   UserModerationRecord,
   UserProfile,
 } from '../types/governance';
@@ -40,6 +43,7 @@ interface ProfileViewProps {
   allUsers: UserProfile[];
   jurisdictions: Jurisdiction[];
   payments: PaymentRecord[];
+  treasuryFundings?: TreasuryFunding[];
   familyJoinRequests: FamilyJoinRequest[];
   familyRemovalRequests: FamilyRemovalRequest[];
   userModerations: UserModerationRecord[];
@@ -54,6 +58,7 @@ export function ProfileView({
   allUsers,
   jurisdictions,
   payments,
+  treasuryFundings = [],
   familyJoinRequests,
   familyRemovalRequests,
   userModerations,
@@ -78,6 +83,8 @@ export function ProfileView({
   const [copiedUniversalId, setCopiedUniversalId] = useState(false);
   const [copiedAliradaUid, setCopiedAliradaUid] = useState(false);
   const [mapNotice, setMapNotice] = useState<string | null>(null);
+  const [treasuryActionBusyId, setTreasuryActionBusyId] = useState<string | null>(null);
+  const [treasuryActionError, setTreasuryActionError] = useState<string | null>(null);
 
   // Sync form state when user signs in or switches accounts
   useEffect(() => {
@@ -1263,44 +1270,191 @@ export function ProfileView({
         </div>
       )}
 
-      {/* Payment Receipts (Alirada C2P & Quick-Pay) */}
-      <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-4">
-        <div className="flex items-center gap-2">
-          <Receipt className="w-4 h-4 text-[#D4AF37]" />
-          <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
-            Platform Payment Receipts (Alirada)
-          </h3>
-        </div>
-        {payments.length === 0 ? (
-          <p className="text-xs text-stone-500 dark:text-stone-400">
-            No payments recorded yet. Run as a leader candidate ({aliradaConfig.pointsAmount} pts via Alirada) or fund an elected leader&apos;s Force Treasury to see your verified receipts here.
-          </p>
-        ) : (
-          <div className="divide-y divide-stone-200 dark:divide-stone-800">
-            {payments.map((p) => (
-              <div key={p.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
-                <div>
-                  <div className="font-medium text-stone-900 dark:text-stone-100">
-                    {p.purpose === 'candidacy_fee'
-                      ? 'Annual Leader Candidacy Fee'
-                      : p.purpose === 'force_funding'
-                      ? 'Force / Leader Treasury Funding'
-                      : 'Platform Service Payment'}{' '}
-                    · {p.level}
-                  </div>
-                  <div className="text-xs font-mono text-stone-500 dark:text-stone-400">
-                    Alirada Ref: {p.aliradaOrderNumber || p.orderId || p.externalOrderId || p.id}
-                    {p.aliradaRefCode ? ` · ${p.aliradaRefCode}` : ''}
-                  </div>
-                </div>
-                <div className="font-mono font-semibold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
-                  {p.amountUsd} PTS
-                </div>
+      {/* Payment Receipts (Alirada C2P & Quick-Pay Treasury) */}
+      {(() => {
+        const candidacyPayments = payments.filter((p) => p.purpose !== 'leader_treasury');
+        const myTreasuryEntries = treasuryFundings.filter(
+          (f) => f.funderUid === userProfile.uid || f.leaderUid === userProfile.uid
+        );
+        const pendingForReceiverCount = myTreasuryEntries.filter(
+          (f) => f.leaderUid === userProfile.uid && f.status === 'PENDING'
+        ).length;
+
+        return (
+          <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-4 h-4 text-[#D4AF37]" />
+                <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+                  Platform Payment Receipts (Alirada)
+                </h3>
               </div>
-            ))}
+              {pendingForReceiverCount > 0 && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                  <Clock className="w-3.5 h-3.5" />
+                  {pendingForReceiverCount} awaiting your Receiver confirmation
+                </span>
+              )}
+            </div>
+
+            {treasuryActionError && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-300">
+                {treasuryActionError}
+              </div>
+            )}
+
+            {candidacyPayments.length === 0 && myTreasuryEntries.length === 0 ? (
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                No payments recorded yet. Run as a leader candidate ({aliradaConfig.pointsAmount} pts via Alirada) or fund an elected leader&apos;s Treasury to see your receipts and confirmations here.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {myTreasuryEntries.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] uppercase tracking-wider font-semibold text-stone-500 dark:text-stone-400">
+                      Leader Treasury Transfers (Confirmed Exclusively by Receiver)
+                    </div>
+                    <div className="divide-y divide-stone-200 dark:divide-stone-800 rounded-lg border border-stone-200 dark:border-stone-800 px-3">
+                      {myTreasuryEntries.map((entry) => {
+                        const iAmReceiver = entry.leaderUid === userProfile.uid;
+                        const statusLabel =
+                          entry.status === 'COMPLETED'
+                            ? 'Confirmed by Receiver'
+                            : entry.status === 'REJECTED'
+                            ? 'Rejected / Voided'
+                            : 'Pending Receiver Confirmation';
+                        const statusColor =
+                          entry.status === 'COMPLETED'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : entry.status === 'REJECTED'
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-amber-700 dark:text-amber-300';
+
+                        return (
+                          <div key={entry.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium text-stone-900 dark:text-stone-100">
+                                  {iAmReceiver
+                                    ? `Received from ${entry.funderName}`
+                                    : `Sent to Leader ${entry.leaderName}`}
+                                </span>
+                                <span className="text-xs text-stone-500 dark:text-stone-400">
+                                  · {entry.scopeName} ({entry.level})
+                                </span>
+                                <span className={`text-[11px] font-semibold ${statusColor}`}>
+                                  · {statusLabel}
+                                </span>
+                              </div>
+                              <div className="text-xs font-mono text-stone-500 dark:text-stone-400 break-all">
+                                Ref: {entry.orderNumber || entry.transactionId} · Funder UID: {entry.funderAliradaUid}
+                                {entry.leaderAliradaUid ? ` → Target UID: ${entry.leaderAliradaUid}` : ''}
+                              </div>
+                              {entry.note && (
+                                <div className="text-xs text-stone-600 dark:text-stone-300">{entry.note}</div>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <span className="font-mono font-semibold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                                {entry.amountPts.toLocaleString()} PTS
+                              </span>
+                              {iAmReceiver && entry.status === 'PENDING' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={treasuryActionBusyId === entry.id}
+                                    onClick={async () => {
+                                      setTreasuryActionBusyId(entry.id);
+                                      setTreasuryActionError(null);
+                                      try {
+                                        await confirmTreasuryFundingByReceiver({
+                                          funding: entry,
+                                          receiver: userProfile,
+                                        });
+                                      } catch (err) {
+                                        setTreasuryActionError(
+                                          err instanceof Error ? err.message : 'Unable to confirm payment.'
+                                        );
+                                      } finally {
+                                        setTreasuryActionBusyId(null);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs cursor-pointer disabled:opacity-50"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    {treasuryActionBusyId === entry.id ? 'Confirming...' : 'Confirm Receipt'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={treasuryActionBusyId === entry.id}
+                                    onClick={async () => {
+                                      setTreasuryActionBusyId(entry.id);
+                                      setTreasuryActionError(null);
+                                      try {
+                                        await rejectTreasuryFundingByReceiver({
+                                          funding: entry,
+                                          actor: userProfile,
+                                          rejectionNote: 'Not confirmed by Receiver.',
+                                        });
+                                      } catch (err) {
+                                        setTreasuryActionError(
+                                          err instanceof Error ? err.message : 'Unable to reject payment.'
+                                        );
+                                      } finally {
+                                        setTreasuryActionBusyId(null);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                                  >
+                                    <XCircle className="w-3.5 h-3.5" />
+                                    Reject
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {candidacyPayments.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] uppercase tracking-wider font-semibold text-stone-500 dark:text-stone-400">
+                      Candidacy &amp; Platform Service Receipts
+                    </div>
+                    <div className="divide-y divide-stone-200 dark:divide-stone-800 rounded-lg border border-stone-200 dark:border-stone-800 px-3">
+                      {candidacyPayments.map((p) => (
+                        <div key={p.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                          <div>
+                            <div className="font-medium text-stone-900 dark:text-stone-100">
+                              {p.purpose === 'candidacy_fee'
+                                ? 'Annual Leader Candidacy Fee'
+                                : p.purpose === 'force_funding'
+                                ? 'Force Funding Contribution'
+                                : 'Platform Service Payment'}{' '}
+                              · {p.level}
+                            </div>
+                            <div className="text-xs font-mono text-stone-500 dark:text-stone-400">
+                              Alirada Ref: {p.aliradaOrderNumber || p.orderId || p.externalOrderId || p.id}
+                              {p.aliradaRefCode ? ` · ${p.aliradaRefCode}` : ''}
+                            </div>
+                          </div>
+                          <div className="font-mono font-semibold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                            {p.amountUsd} PTS
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
     </div>
   );
 }

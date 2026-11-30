@@ -473,7 +473,8 @@ service cloud.firestore {
         && data.type in [
           'court_tag', 'command_tag', 'report_tag', 'entity_invite', 'reply',
           'family_join_request', 'family_join_approved', 'family_removal_vote',
-          'family_member_removed', 'admin_moderation', 'global_court_review'
+          'family_member_removed', 'admin_moderation', 'global_court_review',
+          'treasury_payment_pending', 'treasury_payment_confirmed', 'treasury_payment_rejected'
         ]
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
@@ -644,7 +645,9 @@ service cloud.firestore {
           'leaderPhoto', 'leaderAliradaUid', 'funderUid', 'funderName',
           'funderPhoto', 'funderUniversalId', 'funderAliradaUid', 'amountPts',
           'currency', 'widgetCode', 'transactionId', 'orderNumber', 'triggerSource',
-          'serviceType', 'clientInfoSummary', 'note', 'status', 'createdAt'
+          'serviceType', 'clientInfoSummary', 'note', 'status',
+          'confirmedByUid', 'confirmedByName', 'confirmedAt',
+          'rejectedByUid', 'rejectionNote', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidLevel(data.level)
@@ -654,7 +657,7 @@ service cloud.firestore {
         && data.leaderName is string && data.leaderName.size() >= 1 && data.leaderName.size() <= 120
         && (!('leaderPhoto' in data) || (data.leaderPhoto is string && data.leaderPhoto.size() <= 1000))
         && (!('leaderAliradaUid' in data) || (data.leaderAliradaUid is string && data.leaderAliradaUid.size() <= 64))
-        && data.funderUid is string && data.funderUid == request.auth.uid && isValidId(data.funderUid)
+        && isValidId(data.funderUid)
         && data.funderName is string && data.funderName.size() >= 1 && data.funderName.size() <= 120
         && (!('funderPhoto' in data) || (data.funderPhoto is string && data.funderPhoto.size() <= 1000))
         && (!('funderUniversalId' in data) || (data.funderUniversalId is string && data.funderUniversalId.size() <= 32))
@@ -668,8 +671,14 @@ service cloud.firestore {
         && (!('serviceType' in data) || (data.serviceType is string && data.serviceType.size() <= 64))
         && (!('clientInfoSummary' in data) || (data.clientInfoSummary is string && data.clientInfoSummary.size() <= 500))
         && (!('note' in data) || (data.note is string && data.note.size() <= 300))
-        && data.status == 'COMPLETED'
-        && data.createdAt is timestamp;
+        && data.status in ['PENDING', 'COMPLETED', 'REJECTED']
+        && (!('confirmedByUid' in data) || isValidId(data.confirmedByUid))
+        && (!('confirmedByName' in data) || (data.confirmedByName is string && data.confirmedByName.size() >= 1 && data.confirmedByName.size() <= 120))
+        && (!('confirmedAt' in data) || data.confirmedAt is timestamp)
+        && (!('rejectedByUid' in data) || isValidId(data.rejectedByUid))
+        && (!('rejectionNote' in data) || (data.rejectionNote is string && data.rejectionNote.size() <= 300))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidLeaderTreasuryConfig(data) {
@@ -1400,7 +1409,7 @@ service cloud.firestore {
         ]);
     }
 
-    // Leader Treasury Fundings (Public Ledger under Elected Leaders via Alirada Quick-Pay)
+    // Leader Treasury Fundings (Public Ledger confirmed exclusively by the Receiver)
     match /treasuryFundings/{fundingId} {
       allow get: if isValidId(fundingId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
@@ -1408,8 +1417,75 @@ service cloud.firestore {
         && isGroupNotBlocked(incoming().scopeId)
         && isValidTreasuryFunding(incoming())
         && incoming().id == fundingId
-        && incoming().createdAt == request.time;
-      allow update, delete: if false;
+        && incoming().createdAt == request.time
+        && 'updatedAt' in incoming()
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().funderUid == request.auth.uid
+            && incoming().status == 'PENDING'
+            && !('confirmedByUid' in incoming())
+            && !('confirmedAt' in incoming())
+            && !('rejectedByUid' in incoming()))
+          ||
+          (incoming().leaderUid == request.auth.uid
+            && incoming().status == 'COMPLETED'
+            && 'confirmedByUid' in incoming()
+            && incoming().confirmedByUid == request.auth.uid
+            && 'confirmedAt' in incoming()
+            && incoming().confirmedAt == request.time
+            && !('rejectedByUid' in incoming()))
+        );
+      allow update: if isValidId(fundingId) && isVerified()
+        && isValidTreasuryFunding(incoming())
+        && incoming().id == existing().id
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().scopeName == existing().scopeName
+        && incoming().leaderUid == existing().leaderUid
+        && incoming().funderUid == existing().funderUid
+        && incoming().funderAliradaUid == existing().funderAliradaUid
+        && incoming().currency == existing().currency
+        && incoming().widgetCode == existing().widgetCode
+        && incoming().transactionId == existing().transactionId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isNotBlockedOrFrozen()
+            && isGroupNotBlocked(existing().scopeId)
+            && existing().leaderUid == request.auth.uid
+            && existing().status == 'PENDING'
+            && incoming().status == 'COMPLETED'
+            && 'confirmedByUid' in incoming()
+            && incoming().confirmedByUid == request.auth.uid
+            && 'confirmedAt' in incoming()
+            && incoming().confirmedAt == request.time
+            && !('rejectedByUid' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'amountPts', 'note', 'status', 'confirmedByUid', 'confirmedByName', 'confirmedAt', 'updatedAt'
+            ]))
+          ||
+          (isNotBlockedOrFrozen()
+            && existing().leaderUid == request.auth.uid
+            && existing().status == 'PENDING'
+            && incoming().status == 'REJECTED'
+            && 'rejectedByUid' in incoming()
+            && incoming().rejectedByUid == request.auth.uid
+            && !('confirmedByUid' in incoming())
+            && !('confirmedAt' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'rejectedByUid', 'rejectionNote', 'updatedAt'
+            ]))
+          ||
+          (isAdmin()
+            && existing().status != 'REJECTED'
+            && incoming().status == 'REJECTED'
+            && 'rejectedByUid' in incoming()
+            && incoming().rejectedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'rejectedByUid', 'rejectionNote', 'updatedAt'
+            ]))
+        );
+      allow delete: if false;
     }
 
     // Leader-Only Treasury Widget Trigger & Public Cause Percentage Allocations

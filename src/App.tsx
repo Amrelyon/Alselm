@@ -1273,6 +1273,7 @@ export default function App() {
                 allUsers={allUsers}
                 jurisdictions={jurisdictions}
                 payments={payments}
+                treasuryFundings={treasuryFundings}
                 familyJoinRequests={familyJoinRequests}
                 familyRemovalRequests={familyRemovalRequests}
                 userModerations={userModerations}
@@ -1354,6 +1355,13 @@ export default function App() {
                               setRoute({ view: 'admin' });
                             } else if (n.type === 'family_member_removed') {
                               setRoute({ view: 'profile' });
+                            } else if (
+                              n.type === 'treasury_payment_pending' ||
+                              n.type === 'treasury_payment_confirmed' ||
+                              n.type === 'treasury_payment_rejected'
+                            ) {
+                              const j = jurisdictions.find((item) => item.id === n.scopeId);
+                              navigateToLevel(n.level, 'departments', n.scopeId, j?.name || 'Global Commons');
                             } else if (
                               n.type === 'family_join_request' ||
                               n.type === 'family_join_approved' ||
