@@ -529,6 +529,8 @@
         "transactionId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "orderNumber": { "type": "string", "maxLength": 128 },
         "triggerSource": { "type": "string", "maxLength": 40 },
+        "serviceType": { "type": "string", "maxLength": 64 },
+        "clientInfoSummary": { "type": "string", "maxLength": 500 },
         "note": { "type": "string", "maxLength": 300 },
         "status": { "type": "string", "enum": ["COMPLETED"] },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -553,8 +555,20 @@
         "leaderVoteId": { "type": "string", "maxLength": 300 },
         "targetAliradaUid": { "type": "string", "maxLength": 64 },
         "triggerEnabled": { "type": "boolean" },
-        "triggerType": { "type": "string", "enum": ["target_uid_p2p", "on_success", "on_trigger"] },
+        "triggerType": {
+          "type": "string",
+          "enum": [
+            "None",
+            "Redirect URL",
+            "Webhook / Notification",
+            "Unlock Content / Access Grant",
+            "External Order Creation Sync",
+            "Manual Verification"
+          ]
+        },
         "targetLockMode": { "type": "string", "enum": ["flexible", "locked"] },
+        "enabledServices": { "type": "array", "description": "Accepted Alirada service keys (up to 8)." },
+        "clientFields": { "type": "array", "description": "Optional vs. mandatory client info fields for trigger fulfillment." },
         "widgetCode": { "type": "string", "minLength": 2, "maxLength": 64 },
         "previewToken": { "type": "string", "minLength": 10, "maxLength": 4000 },
         "causes": { "type": "array", "description": "List of Leader funding causes including Force Funding and percentage shares." },

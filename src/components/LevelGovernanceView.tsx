@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Ban,
@@ -15,8 +15,12 @@ import {
   Lock,
   MapPin,
   Pencil,
+  PieChart,
   Plus,
+  RefreshCw,
+  Settings2,
   Shield,
+  Trash2,
   UserMinus,
   Users,
   Wallet,
@@ -24,6 +28,9 @@ import {
 } from 'lucide-react';
 import {
   ALIRADA_QUICKPAY_CONFIG,
+  ALIRADA_SERVICES,
+  ALIRADA_TRIGGER_MODES,
+  buildLeaderTriggerPreviewToken,
   openAliradaQuickPayWidget,
   payCandidacyViaAlirada,
 } from '../lib/alirada';
@@ -32,6 +39,7 @@ import {
   completeApprovedFamilyJoin,
   createProposal,
   editCandidateWithHistory,
+  getEffectiveLeaderCauses,
   getFamilyMemberBreakdown,
   getMemberActivityStatus,
   getMembersForLevel,
@@ -42,6 +50,7 @@ import {
   registerCandidate,
   requestJoinFamily,
   requestRemoveFamilyMember,
+  saveLeaderTreasuryConfig,
   saveMyAliradaUid,
   timestampToMs,
   voteFamilyJoinRequest,
@@ -49,6 +58,9 @@ import {
 } from '../lib/governanceService';
 import { generateUniversalId } from '../lib/universalId';
 import {
+  AliradaClientFieldConfig,
+  AliradaServiceType,
+  AliradaTriggerType,
   BallotOption,
   Candidate,
   CivicEntity,
@@ -61,6 +73,9 @@ import {
   GovernanceLevel,
   GuideStep,
   Jurisdiction,
+  LeaderCauseDepartment,
+  LeaderFundingCause,
+  LeaderTreasuryConfig,
   LEVEL_SPECS,
   LevelSubTab,
   ParticipationHistoryEntry,
@@ -104,6 +119,7 @@ interface LevelGovernanceViewProps {
   isUserRestricted?: boolean;
   participationHistory?: ParticipationHistoryEntry[];
   treasuryFundings?: TreasuryFunding[];
+  leaderTreasuryConfigs?: LeaderTreasuryConfig[];
   onEnterEntity: (entity: CivicEntity) => void;
   onOpenCreateEntity: () => void;
   onNavigateProfile?: () => void;
@@ -121,6 +137,15 @@ const SUB_TABS: Array<{ id: LevelSubTab; label: string }> = [
   { id: 'departments', label: 'Departments' },
   { id: 'entities', label: 'Entities' },
   { id: 'members', label: 'Members' },
+];
+
+const CAUSE_DEPARTMENTS: LeaderCauseDepartment[] = [
+  'Force',
+  'Govern',
+  'Educate',
+  'Work',
+  'Social',
+  'General',
 ];
 
 export function LevelGovernanceView({
@@ -147,6 +172,7 @@ export function LevelGovernanceView({
   isUserRestricted = false,
   participationHistory = [],
   treasuryFundings = [],
+  leaderTreasuryConfigs = [],
   onEnterEntity,
   onOpenCreateEntity,
   onNavigateProfile,
@@ -159,13 +185,51 @@ export function LevelGovernanceView({
   const writesDisabled = isGroupBlocked || isUserRestricted;
   const [familyBusy, setFamilyBusy] = useState(false);
 
-  const [forceFundAmount, setForceFundAmount] = useState('50');
-  const [forceFundNote, setForceFundNote] = useState('');
   const [forceBusy, setForceBusy] = useState(false);
   const [quickPayBusy, setQuickPayBusy] = useState(false);
   const [quickPayError, setQuickPayError] = useState<string | null>(null);
   const [quickPaySuccess, setQuickPaySuccess] = useState<string | null>(null);
   const [copiedLeaderAlirada, setCopiedLeaderAlirada] = useState(false);
+
+  // Post-payment fallback receipt confirmation (shown only if SDK completes without numeric points)
+  const [pendingQuickPayReceipt, setPendingQuickPayReceipt] = useState<{
+    transactionId: string;
+    orderNumber?: string;
+    widgetCode: string;
+    payerUid?: string;
+    triggerSource?: string;
+    serviceType?: string;
+    clientInfoSummary?: string;
+    redirectUrl?: string;
+  } | null>(null);
+  const [receiptPointsInput, setReceiptPointsInput] = useState('50');
+  const [receiptNoteInput, setReceiptNoteInput] = useState('');
+
+  // Leader-only Quick-Pay Widget & Trigger Config + Cause Percentages state
+  const [targetAliradaUidInput, setTargetAliradaUidInput] = useState('');
+  const [triggerEnabledInput, setTriggerEnabledInput] = useState(false);
+  const [triggerTypeInput, setTriggerTypeInput] = useState<AliradaTriggerType>('None');
+  const [targetLockModeInput, setTargetLockModeInput] = useState<'flexible' | 'locked'>('flexible');
+  const [enabledServicesInput, setEnabledServicesInput] = useState<AliradaServiceType[]>([
+    'p2p_transfer',
+  ]);
+  const [clientFieldsInput, setClientFieldsInput] = useState<AliradaClientFieldConfig[]>([]);
+  const [newFieldName, setNewFieldName] = useState('');
+  const [newFieldMandatory, setNewFieldMandatory] = useState(false);
+  const [leaderWidgetCodeInput, setLeaderWidgetCodeInput] = useState(
+    aliradaConfig.quickPayWidgetCode || ALIRADA_QUICKPAY_CONFIG.widgetCode
+  );
+  const [leaderPreviewTokenInput, setLeaderPreviewTokenInput] = useState(
+    aliradaConfig.quickPayPreviewToken || ALIRADA_QUICKPAY_CONFIG.previewToken
+  );
+  const [draftCauses, setDraftCauses] = useState<LeaderFundingCause[]>([]);
+  const [newCauseTitle, setNewCauseTitle] = useState('');
+  const [newCauseDept, setNewCauseDept] = useState<LeaderCauseDepartment>('General');
+  const [newCausePct, setNewCausePct] = useState('10');
+  const [newCauseDesc, setNewCauseDesc] = useState('');
+  const [leaderConfigBusy, setLeaderConfigBusy] = useState(false);
+  const [leaderConfigError, setLeaderConfigError] = useState<string | null>(null);
+  const [leaderConfigNotice, setLeaderConfigNotice] = useState<string | null>(null);
 
   const [inlineAliradaUid, setInlineAliradaUid] = useState('');
   const [inlineAliradaBusy, setInlineAliradaBusy] = useState(false);
@@ -253,13 +317,76 @@ export function LevelGovernanceView({
   const leaderAliradaUid = leaderProfile?.aliradaUid?.trim() || '';
   const myAliradaUid = currentUser?.aliradaUid?.trim() || '';
 
-  // Force Members & Leader Treasury
+  // Force Members, Leader Treasury & Cause Allocations
   const levelForceMembers = forceMembers.filter((f) => f.level === level && f.scopeId === scopeId);
   const myForceMember = currentUser ? levelForceMembers.find((f) => f.uid === currentUser.uid) : undefined;
   const totalForceUsd = levelForceMembers.reduce((sum, f) => sum + (f.totalFundedUsd || 0), 0);
   const levelFundings = treasuryFundings.filter((f) => f.level === level && f.scopeId === scopeId);
   const totalTreasuryPts = levelFundings.reduce((sum, f) => sum + (f.amountPts || 0), 0);
-  const quickPayWidgetCode = aliradaConfig.quickPayWidgetCode || ALIRADA_QUICKPAY_CONFIG.widgetCode;
+  const activeLeaderConfig = leaderTreasuryConfigs.find(
+    (c) => c.id === `${level}_${scopeId}`
+  );
+  const effectiveTargetAliradaUid =
+    activeLeaderConfig?.targetAliradaUid?.trim() || leaderAliradaUid;
+  const quickPayWidgetCode =
+    activeLeaderConfig?.widgetCode ||
+    aliradaConfig.quickPayWidgetCode ||
+    ALIRADA_QUICKPAY_CONFIG.widgetCode;
+  const quickPayPreviewToken =
+    activeLeaderConfig?.previewToken ||
+    aliradaConfig.quickPayPreviewToken ||
+    ALIRADA_QUICKPAY_CONFIG.previewToken;
+
+  const savedCauses = getEffectiveLeaderCauses(activeLeaderConfig);
+
+  useEffect(() => {
+    setTargetAliradaUidInput(
+      activeLeaderConfig?.targetAliradaUid || leaderAliradaUid || ''
+    );
+    setTriggerEnabledInput(Boolean(activeLeaderConfig?.triggerEnabled));
+    setTriggerTypeInput(activeLeaderConfig?.triggerType || 'None');
+    setTargetLockModeInput(activeLeaderConfig?.targetLockMode || 'flexible');
+    setEnabledServicesInput(
+      activeLeaderConfig?.enabledServices && activeLeaderConfig.enabledServices.length > 0
+        ? activeLeaderConfig.enabledServices
+        : ['p2p_transfer']
+    );
+    setClientFieldsInput(activeLeaderConfig?.clientFields || []);
+    setLeaderWidgetCodeInput(
+      activeLeaderConfig?.widgetCode ||
+        aliradaConfig.quickPayWidgetCode ||
+        ALIRADA_QUICKPAY_CONFIG.widgetCode
+    );
+    setLeaderPreviewTokenInput(
+      activeLeaderConfig?.previewToken ||
+        aliradaConfig.quickPayPreviewToken ||
+        ALIRADA_QUICKPAY_CONFIG.previewToken
+    );
+    setDraftCauses(getEffectiveLeaderCauses(activeLeaderConfig));
+    setLeaderConfigError(null);
+    setLeaderConfigNotice(null);
+    setPendingQuickPayReceipt(null);
+  }, [
+    level,
+    scopeId,
+    activeLeaderConfig?.id,
+    activeLeaderConfig?.updatedAt,
+    leaderAliradaUid,
+    aliradaConfig.quickPayWidgetCode,
+    aliradaConfig.quickPayPreviewToken,
+  ]);
+
+  const displayedCauses = isElectedLeader && draftCauses.length > 0 ? draftCauses : savedCauses;
+  const forceCause =
+    displayedCauses.find((c) => c.isForce || c.id === 'force_funding') || {
+      id: 'force_funding',
+      title: 'Force Funding',
+      department: 'Force' as LeaderCauseDepartment,
+      percentage: 25,
+      isForce: true,
+    };
+  const calculatedForcePts =
+    Math.round(((totalTreasuryPts * (Number(forceCause.percentage) || 0)) / 100) * 100) / 100;
 
   // Proposals filtered for this level & scope
   const scopedProposals = proposals.filter(
@@ -324,13 +451,53 @@ export function LevelGovernanceView({
   };
 
   const handleCopyLeaderAliradaUid = async () => {
-    if (!leaderAliradaUid) return;
+    if (!effectiveTargetAliradaUid) return;
     try {
-      await navigator.clipboard.writeText(leaderAliradaUid);
+      await navigator.clipboard.writeText(effectiveTargetAliradaUid);
       setCopiedLeaderAlirada(true);
       window.setTimeout(() => setCopiedLeaderAlirada(false), 2000);
     } catch {
       // Clipboard blocked
+    }
+  };
+
+  const commitTreasuryFundingResult = async (opts: {
+    pointsAmount: number;
+    transactionId: string;
+    orderNumber?: string;
+    widgetCode: string;
+    payerUid?: string;
+    triggerSource?: string;
+    serviceType?: string;
+    clientInfoSummary?: string;
+    redirectUrl?: string;
+    note?: string;
+  }) => {
+    if (!currentUser || !currentLeaderCandidate || !leaderWinningVote) return;
+    const recorded = await recordLeaderTreasuryFunding({
+      level,
+      scopeId,
+      scopeName,
+      leaderUid: currentLeaderCandidate.uid,
+      leaderName: leaderProfile?.displayName || currentLeaderCandidate.displayName,
+      leaderPhoto: leaderProfile?.photoURL || currentLeaderCandidate.photoURL,
+      leaderAliradaUid: effectiveTargetAliradaUid || undefined,
+      funder: currentUser,
+      funderAliradaUid: opts.payerUid || myAliradaUid,
+      amountPts: opts.pointsAmount,
+      widgetCode: opts.widgetCode,
+      transactionId: opts.transactionId,
+      orderNumber: opts.orderNumber,
+      triggerSource: opts.triggerSource,
+      serviceType: opts.serviceType,
+      clientInfoSummary: opts.clientInfoSummary,
+      note: opts.note,
+    });
+    setQuickPaySuccess(
+      `Added ${recorded.funderName} (Alirada UID: ${recorded.funderAliradaUid}) to ${recorded.leaderName}'s Treasury — ${recorded.amountPts.toLocaleString()} PTS · Ref: ${recorded.orderNumber || recorded.transactionId}.`
+    );
+    if (opts.redirectUrl && /^https?:\/\//i.test(opts.redirectUrl)) {
+      window.location.assign(opts.redirectUrl);
     }
   };
 
@@ -348,37 +515,133 @@ export function LevelGovernanceView({
     setQuickPayBusy(true);
     setQuickPayError(null);
     setQuickPaySuccess(null);
+    setPendingQuickPayReceipt(null);
     try {
-      const result = await openAliradaQuickPayWidget(aliradaConfig);
-      const fallbackPts = Math.max(1, Math.round(Number(forceFundAmount) || 50));
-      const recordedPts = result.pointsAmount || fallbackPts;
-      const recorded = await recordLeaderTreasuryFunding({
-        level,
-        scopeId,
-        scopeName,
-        leaderUid: currentLeaderCandidate.uid,
-        leaderName: leaderProfile?.displayName || currentLeaderCandidate.displayName,
-        leaderPhoto: leaderProfile?.photoURL || currentLeaderCandidate.photoURL,
-        leaderAliradaUid: leaderAliradaUid || undefined,
-        funder: currentUser,
-        funderAliradaUid: result.payerUid || myAliradaUid,
-        amountPts: recordedPts,
-        widgetCode: result.widgetCode,
-        transactionId: result.transactionId,
-        orderNumber: result.orderNumber,
-        note: forceFundNote,
-        existingForceMember: myForceMember,
+      const result = await openAliradaQuickPayWidget({
+        quickPayWidgetCode,
+        quickPayPreviewToken,
+        targetUid: effectiveTargetAliradaUid || undefined,
+        triggerType: activeLeaderConfig?.triggerEnabled ? activeLeaderConfig.triggerType : undefined,
+        targetLockMode: activeLeaderConfig?.targetLockMode,
+        enabledServices: activeLeaderConfig?.enabledServices,
+        requiredClientFields: activeLeaderConfig?.clientFields,
       });
-      setForceFundNote('');
-      setQuickPaySuccess(
-        `Added ${recorded.funderName} to ${recorded.leaderName}'s Treasury (${recorded.amountPts} PTS · Ref: ${recorded.orderNumber || recorded.transactionId}).`
-      );
+
+      if (result.pointsAmount && result.pointsAmount > 0) {
+        await commitTreasuryFundingResult({
+          pointsAmount: result.pointsAmount,
+          transactionId: result.transactionId,
+          orderNumber: result.orderNumber,
+          widgetCode: result.widgetCode,
+          payerUid: result.payerUid,
+          triggerSource: result.triggerSource,
+          serviceType: result.serviceType,
+          clientInfoSummary: result.clientInfoSummary,
+          redirectUrl: result.redirectUrl,
+        });
+      } else {
+        setPendingQuickPayReceipt({
+          transactionId: result.transactionId,
+          orderNumber: result.orderNumber,
+          widgetCode: result.widgetCode,
+          payerUid: result.payerUid,
+          triggerSource: result.triggerSource,
+          serviceType: result.serviceType,
+          clientInfoSummary: result.clientInfoSummary,
+          redirectUrl: result.redirectUrl,
+        });
+        setReceiptPointsInput('50');
+        setReceiptNoteInput('');
+      }
     } catch (err) {
       setQuickPayError(
         err instanceof Error ? err.message : 'Alirada Quick-Pay payment was cancelled or incomplete.'
       );
     } finally {
       setQuickPayBusy(false);
+    }
+  };
+
+  const handleConfirmPendingQuickPayReceipt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingQuickPayReceipt || quickPayBusy) return;
+    const pts = Math.max(1, Math.min(1000000, Math.round(Number(receiptPointsInput) || 0)));
+    if (!pts) {
+      setQuickPayError('Enter the completed PTS amount shown on your Alirada receipt.');
+      return;
+    }
+    setQuickPayBusy(true);
+    setQuickPayError(null);
+    try {
+      await commitTreasuryFundingResult({
+        pointsAmount: pts,
+        transactionId: pendingQuickPayReceipt.transactionId,
+        orderNumber: pendingQuickPayReceipt.orderNumber,
+        widgetCode: pendingQuickPayReceipt.widgetCode,
+        payerUid: pendingQuickPayReceipt.payerUid,
+        triggerSource: pendingQuickPayReceipt.triggerSource,
+        serviceType: pendingQuickPayReceipt.serviceType,
+        clientInfoSummary: pendingQuickPayReceipt.clientInfoSummary,
+        redirectUrl: pendingQuickPayReceipt.redirectUrl,
+        note: receiptNoteInput,
+      });
+      setPendingQuickPayReceipt(null);
+      setReceiptNoteInput('');
+    } catch (err) {
+      setQuickPayError(
+        err instanceof Error ? err.message : 'Unable to record treasury receipt.'
+      );
+    } finally {
+      setQuickPayBusy(false);
+    }
+  };
+
+  const handleSaveLeaderConfig = async (
+    nextCausesOverride?: LeaderFundingCause[],
+    successMsg?: string
+  ) => {
+    if (!currentUser || !isElectedLeader || !currentLeaderCandidate || !leaderWinningVote || leaderConfigBusy) {
+      return;
+    }
+    const causesToSave = nextCausesOverride || draftCauses;
+    const totalPct =
+      Math.round(causesToSave.reduce((s, c) => s + (Number(c.percentage) || 0), 0) * 100) / 100;
+    if (totalPct > 100.001) {
+      setLeaderConfigError(`Total cause allocations (${totalPct}%) cannot exceed 100%.`);
+      return;
+    }
+
+    setLeaderConfigBusy(true);
+    setLeaderConfigError(null);
+    setLeaderConfigNotice(null);
+    try {
+      await saveLeaderTreasuryConfig({
+        level,
+        scopeId,
+        scopeName,
+        leaderUid: currentUser.uid,
+        leaderCandidateId: currentLeaderCandidate.id,
+        leaderVoteId: leaderWinningVote.id,
+        targetAliradaUid: targetAliradaUidInput.trim() || leaderAliradaUid,
+        triggerEnabled: triggerEnabledInput,
+        triggerType: triggerTypeInput,
+        targetLockMode: targetLockModeInput,
+        enabledServices: enabledServicesInput,
+        clientFields: clientFieldsInput,
+        widgetCode: leaderWidgetCodeInput,
+        previewToken: leaderPreviewTokenInput,
+        causes: causesToSave,
+        actor: currentUser,
+      });
+      setLeaderConfigNotice(
+        successMsg || 'Saved Leader Quick-Pay trigger configuration and cause percentages.'
+      );
+    } catch (err) {
+      setLeaderConfigError(
+        err instanceof Error ? err.message : 'Unable to save Leader treasury configuration.'
+      );
+    } finally {
+      setLeaderConfigBusy(false);
     }
   };
 
@@ -915,435 +1178,134 @@ export function LevelGovernanceView({
           'report'
         )}
 
-      {activeTab === 'force' && (() => {
-        // Group treasury fundings under Leader UID (active elected leader first)
-        const treasuryGroupsMap = new Map<
-          string,
-          {
-            leaderUid: string;
-            leaderName: string;
-            leaderPhoto?: string;
-            leaderAliradaUid?: string;
-            totalPts: number;
-            entries: TreasuryFunding[];
-          }
-        >();
-
-        if (currentLeaderCandidate && leaderWinningVote) {
-          treasuryGroupsMap.set(currentLeaderCandidate.uid, {
-            leaderUid: currentLeaderCandidate.uid,
-            leaderName: leaderProfile?.displayName || currentLeaderCandidate.displayName,
-            leaderPhoto: leaderProfile?.photoURL || currentLeaderCandidate.photoURL,
-            leaderAliradaUid: leaderAliradaUid || undefined,
-            totalPts: 0,
-            entries: [],
-          });
-        }
-
-        for (const f of levelFundings) {
-          const existing = treasuryGroupsMap.get(f.leaderUid);
-          const liveLeaderProfile = allUsers.find((u) => u.uid === f.leaderUid);
-          if (existing) {
-            existing.totalPts += f.amountPts || 0;
-            if (!existing.leaderAliradaUid) {
-              existing.leaderAliradaUid =
-                f.leaderAliradaUid || liveLeaderProfile?.aliradaUid || undefined;
-            }
-            existing.entries.push(f);
-          } else {
-            treasuryGroupsMap.set(f.leaderUid, {
-              leaderUid: f.leaderUid,
-              leaderName: liveLeaderProfile?.displayName || f.leaderName,
-              leaderPhoto: liveLeaderProfile?.photoURL || f.leaderPhoto,
-              leaderAliradaUid: f.leaderAliradaUid || liveLeaderProfile?.aliradaUid || undefined,
-              totalPts: f.amountPts || 0,
-              entries: [f],
-            });
-          }
-        }
-
-        const treasuryGroups = Array.from(treasuryGroupsMap.values());
-
-        return (
-          <div className="space-y-6">
-            {/* Force Overview & Roster Header */}
-            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
-                  <Shield className="w-4 h-4" />
-                  <span>{spec.shortLabel} Force Roster &amp; Treasury</span>
-                </div>
-                <p className="text-sm text-stone-600 dark:text-stone-300">
-                  {spec.forceComposition}
-                </p>
-                <div className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
-                  {levelForceMembers.length} Force Members · Alirada Treasury: {totalTreasuryPts.toLocaleString()} PTS
-                  {totalForceUsd > 0 && totalForceUsd !== totalTreasuryPts
-                    ? ` · Legacy Roster Credits: ${totalForceUsd.toFixed(0)}`
-                    : ''}
-                </div>
+      {activeTab === 'force' && (
+        <div className="space-y-6">
+          {/* Force Overview & Roster Header */}
+          <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                <Shield className="w-4 h-4" />
+                <span>{spec.shortLabel} Force Roster &amp; Operations</span>
               </div>
+              <p className="text-sm text-stone-600 dark:text-stone-300">
+                {spec.forceComposition}
+              </p>
+              <div className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
+                {levelForceMembers.length} Force Members · Force Allocation: {calculatedForcePts.toLocaleString()} PTS ({forceCause.percentage}% of {totalTreasuryPts.toLocaleString()} PTS)
+                {totalForceUsd > 0 && totalForceUsd !== totalTreasuryPts
+                  ? ` · Legacy Roster Credits: ${totalForceUsd.toFixed(0)}`
+                  : ''}
+              </div>
+            </div>
 
-              {currentUser ? (
-                !myForceMember ? (
-                  <button
-                    type="button"
-                    disabled={forceBusy || writesDisabled}
-                    onClick={async () => {
-                      setForceBusy(true);
-                      try {
-                        await joinOrFundForce({
-                          level,
-                          scopeId,
-                          user: currentUser,
-                          additionalUsd: 0,
-                        });
-                      } finally {
-                        setForceBusy(false);
-                      }
-                    }}
-                    className="px-4 py-2 rounded-lg border border-[#D4AF37]/50 text-[#9A740B] dark:text-[#D4AF37] font-semibold text-xs hover:bg-[#D4AF37]/10 cursor-pointer disabled:opacity-50 shrink-0"
-                  >
-                    {forceBusy ? 'Joining...' : 'Join Force'}
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Active Force Member
-                  </span>
-                )
-              ) : (
+            {currentUser ? (
+              !myForceMember ? (
                 <button
                   type="button"
-                  onClick={onSignIn}
-                  className="px-4 py-2 rounded-lg bg-[#C59B27] text-stone-950 font-semibold text-xs cursor-pointer shrink-0"
+                  disabled={forceBusy || writesDisabled}
+                  onClick={async () => {
+                    setForceBusy(true);
+                    try {
+                      await joinOrFundForce({
+                        level,
+                        scopeId,
+                        user: currentUser,
+                        additionalUsd: 0,
+                      });
+                    } finally {
+                      setForceBusy(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg border border-[#D4AF37]/50 text-[#9A740B] dark:text-[#D4AF37] font-semibold text-xs hover:bg-[#D4AF37]/10 cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
                 >
-                  Sign in to Join / Fund Force
+                  {forceBusy ? 'Joining...' : 'Join Force'}
                 </button>
-              )}
-            </div>
-
-            {/* Platform Funding Service via Alirada Quick-Pay JS SDK */}
-            <div className="rounded-xl border border-[#D4AF37]/40 bg-white dark:bg-[#131720] p-5 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
-                    <Wallet className="w-4 h-4" />
-                    <span>Platform Funding Service — Alirada Quick-Pay ({quickPayWidgetCode})</span>
-                  </div>
-                  <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
-                    Fund {scopeName} Elected Leader Treasury
-                  </h3>
-                  <p className="text-xs text-stone-500 dark:text-stone-400">
-                    Sign in with Alirada, enter your Alirada UID and the Target Leader&apos;s Alirada UID below to complete payment. Completed funders are automatically logged under the Leader&apos;s Treasury.
-                  </p>
-                </div>
-              </div>
-
-              {currentLeaderCandidate && leaderWinningVote ? (
-                <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
-                      Elected {spec.shortLabel} Leader (Payee)
-                    </div>
-                    <UserBadge
-                      uid={currentLeaderCandidate.uid}
-                      displayName={leaderProfile?.displayName || currentLeaderCandidate.displayName}
-                      photoURL={leaderProfile?.photoURL || currentLeaderCandidate.photoURL}
-                      subtitle={
-                        leaderProfile?.universalId || generateUniversalId(currentLeaderCandidate.uid)
-                      }
-                      size="md"
-                    />
-                  </div>
-
-                  <div className="rounded-lg border border-[#D4AF37]/40 bg-white dark:bg-[#131720] px-3.5 py-2.5 flex flex-wrap items-center gap-3">
-                    <div>
-                      <div className="text-[10px] uppercase tracking-wider text-stone-500 dark:text-stone-400">
-                        Target Leader Alirada UID
-                      </div>
-                      {leaderAliradaUid ? (
-                        <div
-                          className="font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums notranslate"
-                          translate="no"
-                        >
-                          {leaderAliradaUid}
-                        </div>
-                      ) : (
-                        <div className="text-xs font-medium text-amber-700 dark:text-amber-400">
-                          Not added yet by Leader
-                        </div>
-                      )}
-                    </div>
-                    {leaderAliradaUid && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyLeaderAliradaUid()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer shrink-0"
-                      >
-                        {copiedLeaderAlirada ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-500" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{copiedLeaderAlirada ? 'Copied UID' : 'Copy Target UID'}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
               ) : (
-                <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs text-amber-800 dark:text-amber-300">
-                    No {spec.shortLabel} Leader is elected for <strong>{scopeName}</strong> yet. Elect a Leader first so treasury funding can be routed to their Alirada UID and recorded under their name.
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onTabChange('leader')}
-                    className="px-3.5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs shrink-0 cursor-pointer"
-                  >
-                    Go to Leader Election
-                  </button>
-                </div>
-              )}
-
-              {/* Alirada UID requirement check for current citizen */}
-              {currentUser && !myAliradaUid && (
-                <form
-                  onSubmit={handleSaveInlineAliradaUid}
-                  className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">
-                      Add Your Alirada UID Number to Pay or Get Paid
-                    </span>
-                    {onNavigateProfile && (
-                      <button
-                        type="button"
-                        onClick={onNavigateProfile}
-                        className="text-xs font-medium text-[#9A740B] dark:text-[#D4AF37] hover:underline cursor-pointer"
-                      >
-                        Open Profile Settings
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      required
-                      value={inlineAliradaUid}
-                      onChange={(e) => setInlineAliradaUid(e.target.value)}
-                      placeholder="Enter your Alirada UID (e.g. UID-1234)"
-                      maxLength={64}
-                      className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
-                    />
-                    <button
-                      type="submit"
-                      disabled={inlineAliradaBusy}
-                      className="px-4 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs shrink-0 cursor-pointer disabled:opacity-50"
-                    >
-                      {inlineAliradaBusy ? 'Saving UID...' : 'Save My Alirada UID'}
-                    </button>
-                  </div>
-                  {inlineAliradaError && (
-                    <div className="text-xs text-red-600 dark:text-red-400">{inlineAliradaError}</div>
-                  )}
-                </form>
-              )}
-
-              {currentUser && currentLeaderCandidate && leaderWinningVote && myAliradaUid && (
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end pt-1">
-                  <div className="md:col-span-3">
-                    <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
-                      Amount (PTS)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={1000000}
-                      value={forceFundAmount}
-                      onChange={(e) => setForceFundAmount(e.target.value)}
-                      className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
-                    />
-                  </div>
-                  <div className="md:col-span-5">
-                    <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
-                      Your Alirada UID: <span className="font-mono text-[#9A740B] dark:text-[#D4AF37]">{myAliradaUid}</span> · Optional Note
-                    </label>
-                    <input
-                      type="text"
-                      value={forceFundNote}
-                      onChange={(e) => setForceFundNote(e.target.value)}
-                      placeholder="Purpose or support note for the Leader's Treasury..."
-                      maxLength={240}
-                      className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
-                    />
-                  </div>
-                  <div className="md:col-span-4">
-                    <button
-                      type="button"
-                      disabled={quickPayBusy || writesDisabled}
-                      onClick={() => void handleQuickPayLeader()}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-bold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
-                    >
-                      <Coins className="w-4 h-4 shrink-0" />
-                      {quickPayBusy ? 'Opening Quick Pay...' : 'Quick Pay with Alirada'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {quickPayError && (
-                <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400">
-                  {quickPayError}
-                </div>
-              )}
-              {quickPaySuccess && (
-                <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
-                  {quickPaySuccess}
-                </div>
-              )}
-            </div>
-
-            {/* Leader Treasury Ledger Grouped Under Leader Name & Funder Info */}
-            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="font-cinzel text-base font-semibold text-stone-900 dark:text-stone-100">
-                    Leader Treasury &amp; Verified Funders ({scopeName})
-                  </h3>
-                  <p className="text-xs text-stone-500 dark:text-stone-400">
-                    All Alirada Quick-Pay contributions are grouped under the receiving Leader with each funder&apos;s civic profile, Universal ID, and Alirada UID.
-                  </p>
-                </div>
-                <span className="font-mono text-xs font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
-                  {totalTreasuryPts.toLocaleString()} PTS Total · {levelFundings.length}{' '}
-                  {levelFundings.length === 1 ? 'Contribution' : 'Contributions'}
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Active Force Member
                 </span>
-              </div>
-
-              {treasuryGroups.length === 0 ? (
-                <div className="p-5 rounded-lg border border-dashed border-stone-200 dark:border-stone-800 text-center text-xs text-stone-500 dark:text-stone-400">
-                  No treasury contributions recorded for {scopeName} yet. Elect a Leader and fund their Treasury using Alirada Quick-Pay above.
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {treasuryGroups.map((group) => (
-                    <div
-                      key={group.leaderUid}
-                      className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-4 space-y-3"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-stone-200 dark:border-stone-800">
-                        <div className="flex flex-wrap items-center gap-3">
-                          <UserBadge
-                            uid={group.leaderUid}
-                            displayName={group.leaderName}
-                            photoURL={group.leaderPhoto}
-                            subtitle={
-                              group.leaderAliradaUid
-                                ? `Leader Treasury · Alirada UID: ${group.leaderAliradaUid}`
-                                : 'Leader Treasury'
-                            }
-                            size="md"
-                          />
-                        </div>
-                        <div className="text-right font-mono text-xs tabular-nums">
-                          <div className="font-bold text-[#9A740B] dark:text-[#D4AF37]">
-                            {group.totalPts.toLocaleString()} PTS Raised
-                          </div>
-                          <div className="text-stone-500 dark:text-stone-400">
-                            {group.entries.length} {group.entries.length === 1 ? 'funder' : 'funders'}
-                          </div>
-                        </div>
-                      </div>
-
-                      {group.entries.length === 0 ? (
-                        <div className="text-xs text-stone-500 dark:text-stone-400">
-                          No funders logged under {group.leaderName} yet.
-                        </div>
-                      ) : (
-                        <div className="divide-y divide-stone-200 dark:divide-stone-800">
-                          {group.entries.map((entry) => {
-                            const funderProf = allUsers.find((u) => u.uid === entry.funderUid);
-                            const createdMs = timestampToMs(entry.createdAt);
-                            return (
-                              <div
-                                key={entry.id}
-                                className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                              >
-                                <div className="space-y-1 min-w-0">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <UserBadge
-                                      uid={entry.funderUid}
-                                      displayName={funderProf?.displayName || entry.funderName}
-                                      photoURL={funderProf?.photoURL || entry.funderPhoto}
-                                      size="xs"
-                                    />
-                                    <span className="font-mono text-[11px] text-stone-500 dark:text-stone-400 notranslate" translate="no">
-                                      {entry.funderUniversalId || generateUniversalId(entry.funderUid)}
-                                    </span>
-                                    <span className="font-mono text-[11px] text-[#9A740B] dark:text-[#D4AF37] notranslate" translate="no">
-                                      Alirada UID: {entry.funderAliradaUid}
-                                    </span>
-                                  </div>
-                                  {entry.note && (
-                                    <p className="text-stone-600 dark:text-stone-300">{entry.note}</p>
-                                  )}
-                                  <div className="font-mono text-[11px] text-stone-400">
-                                    Ref: {entry.orderNumber || entry.transactionId}
-                                    {createdMs > 0 ? ` · ${new Date(createdMs).toLocaleDateString()}` : ''}
-                                  </div>
-                                </div>
-                                <div className="font-mono font-bold text-sm text-[#9A740B] dark:text-[#D4AF37] tabular-nums shrink-0">
-                                  {entry.amountPts.toLocaleString()} PTS
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {levelForceMembers.length > 0 && (
-              <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 space-y-2.5">
-                <div className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
-                  Active Force Members ({levelForceMembers.length})
-                </div>
-                <div className="flex flex-wrap gap-2.5">
-                  {levelForceMembers.map((fm) => (
-                    <div
-                      key={fm.id}
-                      className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12]"
-                    >
-                      <UserBadge
-                        uid={fm.uid}
-                        displayName={fm.displayName}
-                        photoURL={fm.photoURL}
-                        size="xs"
-                      />
-                      <span className="font-mono text-[11px] text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
-                        {(fm.totalFundedUsd || 0).toFixed(0)} PTS
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {renderProposalsSection(
-              ['force_command', 'force_report'],
-              `${spec.shortLabel} Force Commands & Reports`,
-              'Propose Force Command',
-              'force_command',
-              'Submit Force Report',
-              'force_report'
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="px-4 py-2 rounded-lg bg-[#C59B27] text-stone-950 font-semibold text-xs cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                Sign in to Join Force
+              </button>
             )}
           </div>
-        );
-      })()}
+
+          {/* Synced Force Funding Allocation Card */}
+          <div className="rounded-xl border border-[#D4AF37]/40 bg-white dark:bg-[#131720] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                <PieChart className="w-4 h-4" />
+                <span>Calculated Force Funding Allocation (From Leader Treasury)</span>
+              </div>
+              <div className="font-mono text-2xl font-bold text-stone-900 dark:text-stone-100 tabular-nums">
+                {calculatedForcePts.toLocaleString()} PTS
+              </div>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                <span className="font-mono tabular-nums font-semibold text-stone-700 dark:text-stone-300">
+                  {forceCause.percentage}%
+                </span>{' '}
+                of{' '}
+                <span className="font-mono tabular-nums font-semibold text-stone-700 dark:text-stone-300">
+                  {totalTreasuryPts.toLocaleString()} PTS
+                </span>{' '}
+                general Leader Treasury raised in {scopeName}. Leader payments and cause percentages are managed in Departments.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onTabChange('departments')}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs shrink-0 whitespace-nowrap cursor-pointer"
+            >
+              <span>Open General Leader Payment in Departments</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {levelForceMembers.length > 0 && (
+            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 space-y-2.5">
+              <div className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                Active Force Members ({levelForceMembers.length})
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                {levelForceMembers.map((fm) => (
+                  <div
+                    key={fm.id}
+                    className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12]"
+                  >
+                    <UserBadge
+                      uid={fm.uid}
+                      displayName={fm.displayName}
+                      photoURL={fm.photoURL}
+                      size="xs"
+                    />
+                    {fm.totalFundedUsd > 0 && (
+                      <span className="font-mono text-[11px] text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                        {fm.totalFundedUsd.toFixed(0)} PTS
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {renderProposalsSection(
+            ['force_command', 'force_report'],
+            `${spec.shortLabel} Force Commands & Reports`,
+            'Propose Force Command',
+            'force_command',
+            'Submit Force Report',
+            'force_report'
+          )}
+        </div>
+      )}
 
       {activeTab === 'leader' && (
         <div className="space-y-6">
@@ -1410,10 +1372,10 @@ export function LevelGovernanceView({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onTabChange('force')}
+                  onClick={() => onTabChange('departments')}
                   className="font-semibold text-[#9A740B] dark:text-[#D4AF37] hover:underline cursor-pointer shrink-0"
                 >
-                  Open Force &amp; Leader Treasury ({totalTreasuryPts.toLocaleString()} PTS) →
+                  Open Departments Payment &amp; Leader Treasury ({totalTreasuryPts.toLocaleString()} PTS) →
                 </button>
               </div>
             )}
@@ -1686,69 +1648,1061 @@ export function LevelGovernanceView({
         </div>
       )}
 
-      {activeTab === 'departments' && (
-        <div className="space-y-6">
-          <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
-              <Layers className="w-4 h-4" />
-              <span>Elected Entity Leaders Under {spec.shortLabel} Leader</span>
-            </div>
-            <p className="text-xs text-stone-600 dark:text-stone-300">
-              Departments (Govern, Educate, Work, Social) are formed by the elected leaders of Entities at this level, led by the {spec.shortLabel} Leader. All department ballots grant 1 changeable vote.
-            </p>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-              {DEPARTMENTS.map((dept) => {
-                const count = electedEntityLeaders.filter((x) => x.entity.department === dept).length;
-                return (
-                  <div
-                    key={dept}
-                    className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-3"
-                  >
-                    <div className="text-xs font-semibold text-stone-900 dark:text-stone-100">{dept}</div>
-                    <div className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400 mt-0.5">
-                      {count} Entity {count === 1 ? 'Leader' : 'Leaders'}
+      {activeTab === 'departments' && (() => {
+        // Group treasury fundings under Leader UID (active elected leader first)
+        const treasuryGroupsMap = new Map<
+          string,
+          {
+            leaderUid: string;
+            leaderName: string;
+            leaderPhoto?: string;
+            leaderAliradaUid?: string;
+            totalPts: number;
+            entries: TreasuryFunding[];
+          }
+        >();
+
+        if (currentLeaderCandidate && leaderWinningVote) {
+          treasuryGroupsMap.set(currentLeaderCandidate.uid, {
+            leaderUid: currentLeaderCandidate.uid,
+            leaderName: leaderProfile?.displayName || currentLeaderCandidate.displayName,
+            leaderPhoto: leaderProfile?.photoURL || currentLeaderCandidate.photoURL,
+            leaderAliradaUid: effectiveTargetAliradaUid || undefined,
+            totalPts: 0,
+            entries: [],
+          });
+        }
+
+        for (const f of levelFundings) {
+          const existing = treasuryGroupsMap.get(f.leaderUid);
+          const liveLeaderProfile = allUsers.find((u) => u.uid === f.leaderUid);
+          if (existing) {
+            existing.totalPts += f.amountPts || 0;
+            if (!existing.leaderAliradaUid) {
+              existing.leaderAliradaUid =
+                f.leaderAliradaUid || liveLeaderProfile?.aliradaUid || undefined;
+            }
+            existing.entries.push(f);
+          } else {
+            treasuryGroupsMap.set(f.leaderUid, {
+              leaderUid: f.leaderUid,
+              leaderName: liveLeaderProfile?.displayName || f.leaderName,
+              leaderPhoto: liveLeaderProfile?.photoURL || f.leaderPhoto,
+              leaderAliradaUid: f.leaderAliradaUid || liveLeaderProfile?.aliradaUid || undefined,
+              totalPts: f.amountPts || 0,
+              entries: [f],
+            });
+          }
+        }
+
+        const treasuryGroups = Array.from(treasuryGroupsMap.values());
+        const totalAllocPct =
+          Math.round(displayedCauses.reduce((sum, c) => sum + (Number(c.percentage) || 0), 0) * 100) /
+          100;
+        const totalAllocPts = Math.round(((totalTreasuryPts * totalAllocPct) / 100) * 100) / 100;
+        const unallocatedPct = Math.max(0, Math.round((100 - totalAllocPct) * 100) / 100);
+        const unallocatedPts = Math.max(
+          0,
+          Math.round((totalTreasuryPts - totalAllocPts) * 100) / 100
+        );
+
+        return (
+          <div className="space-y-6">
+            {/* Elected Entity Leaders Under Level Leader */}
+            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                <Layers className="w-4 h-4" />
+                <span>Elected Entity Leaders Under {spec.shortLabel} Leader</span>
+              </div>
+              <p className="text-xs text-stone-600 dark:text-stone-300">
+                Departments (Govern, Educate, Work, Social) are formed by the elected leaders of Entities at this level, led by the {spec.shortLabel} Leader. All department ballots grant 1 changeable vote.
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                {DEPARTMENTS.map((dept) => {
+                  const count = electedEntityLeaders.filter((x) => x.entity.department === dept).length;
+                  return (
+                    <div
+                      key={dept}
+                      className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-3"
+                    >
+                      <div className="text-xs font-semibold text-stone-900 dark:text-stone-100">{dept}</div>
+                      <div className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400 mt-0.5">
+                        {count} Entity {count === 1 ? 'Leader' : 'Leaders'}
+                      </div>
                     </div>
+                  );
+                })}
+              </div>
+
+              {electedEntityLeaders.length > 0 && (
+                <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-2">
+                  <div className="text-xs font-semibold text-stone-500 dark:text-stone-400">
+                    Elected Entity Leaders
                   </div>
-                );
-              })}
+                  <div className="flex flex-wrap gap-2">
+                    {electedEntityLeaders.map((item) => {
+                      const leaderObj = allUsers.find((u) => u.uid === item.leaderUid);
+                      return (
+                        <div
+                          key={item.entity.id}
+                          className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] text-xs"
+                        >
+                          <UserBadge
+                            uid={item.leaderUid}
+                            displayName={item.leaderName}
+                            photoURL={leaderObj?.photoURL}
+                            subtitle={`${item.entity.name} (${item.entity.department})`}
+                            size="xs"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {electedEntityLeaders.length > 0 && (
-              <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-2">
-                <div className="text-xs font-semibold text-stone-500 dark:text-stone-400">
-                  Elected Entity Leaders
+            {/* General Leader Payment Service via Alirada Quick-Pay JS SDK (No Preorder) */}
+            <div className="rounded-xl border border-[#D4AF37]/40 bg-white dark:bg-[#131720] p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                    <Wallet className="w-4 h-4" />
+                    <span>General Leader Payment Service — Alirada Quick-Pay ({quickPayWidgetCode})</span>
+                  </div>
+                  <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+                    Fund {scopeName} Elected Leader Treasury
+                  </h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-400">
+                    No pre-order required. Sign in with Alirada using your Funder UID and the Target Leader UID below — completed payments are logged automatically under the Leader&apos;s name with your Funder details.
+                  </p>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {electedEntityLeaders.map((item) => {
-                    const leaderObj = allUsers.find((u) => u.uid === item.leaderUid);
-                    return (
-                      <div
-                        key={item.entity.id}
-                        className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] text-xs"
-                      >
-                        <UserBadge
-                          uid={item.leaderUid}
-                          displayName={item.leaderName}
-                          photoURL={leaderObj?.photoURL}
-                          subtitle={`${item.entity.name} (${item.entity.department})`}
-                          size="xs"
-                        />
+              </div>
+
+              {currentLeaderCandidate && leaderWinningVote ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* Target Leader UID Card */}
+                  <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-4 flex flex-col justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                        Target Leader (Payee)
                       </div>
-                    );
-                  })}
+                      <UserBadge
+                        uid={currentLeaderCandidate.uid}
+                        displayName={leaderProfile?.displayName || currentLeaderCandidate.displayName}
+                        photoURL={leaderProfile?.photoURL || currentLeaderCandidate.photoURL}
+                        subtitle={
+                          leaderProfile?.universalId || generateUniversalId(currentLeaderCandidate.uid)
+                        }
+                        size="md"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-200 dark:border-stone-800">
+                      <div>
+                        <div className="text-[10px] uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                          Target Leader Alirada UID
+                        </div>
+                        {effectiveTargetAliradaUid ? (
+                          <div
+                            className="font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums notranslate"
+                            translate="no"
+                          >
+                            {effectiveTargetAliradaUid}
+                          </div>
+                        ) : (
+                          <div className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                            Not added yet by Leader
+                          </div>
+                        )}
+                      </div>
+                      {effectiveTargetAliradaUid && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyLeaderAliradaUid()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          {copiedLeaderAlirada ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedLeaderAlirada ? 'Copied UID' : 'Copy Target UID'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Funder UID & Pay Trigger Card */}
+                  <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-4 flex flex-col justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                        User (Funder) Alirada UID
+                      </div>
+                      {currentUser ? (
+                        myAliradaUid ? (
+                          <div className="space-y-1">
+                            <div
+                              className="font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums notranslate"
+                              translate="no"
+                            >
+                              {myAliradaUid}
+                            </div>
+                            <div className="text-[11px] text-stone-500 dark:text-stone-400">
+                              Services:{' '}
+                              <span className="font-mono text-stone-700 dark:text-stone-300">
+                                {(activeLeaderConfig?.enabledServices || ['p2p_transfer']).join(', ')}
+                              </span>
+                              {activeLeaderConfig?.triggerEnabled && activeLeaderConfig.triggerType !== 'None'
+                                ? ` · Trigger: ${activeLeaderConfig.triggerType}`
+                                : ''}
+                            </div>
+                            {activeLeaderConfig?.clientFields && activeLeaderConfig.clientFields.length > 0 && (
+                              <div className="text-[11px] text-stone-500 dark:text-stone-400">
+                                Client Fields:{' '}
+                                {activeLeaderConfig.clientFields
+                                  .map((f) => `${f.name}${f.mandatory ? ' (Required)' : ' (Optional)'}`)
+                                  .join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                            Add your Alirada UID below before paying
+                          </div>
+                        )
+                      ) : (
+                        <div className="text-xs text-stone-500 dark:text-stone-400">
+                          Sign in with Google to fund the elected Leader&apos;s Treasury.
+                        </div>
+                      )}
+                    </div>
+
+                    {currentUser ? (
+                      myAliradaUid && (
+                        <button
+                          type="button"
+                          disabled={quickPayBusy || writesDisabled}
+                          onClick={() => void handleQuickPayLeader()}
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-bold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                        >
+                          <Coins className="w-4 h-4 shrink-0" />
+                          {quickPayBusy ? 'Opening Quick Pay...' : 'Quick Pay with Alirada'}
+                        </button>
+                      )
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onSignIn}
+                        className="w-full px-4 py-2.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-bold text-xs whitespace-nowrap cursor-pointer"
+                      >
+                        Sign in with Google to Fund
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-amber-800 dark:text-amber-300">
+                    No {spec.shortLabel} Leader is elected for <strong>{scopeName}</strong> yet. Elect a Leader first so treasury funding can be routed to their Alirada UID and recorded under their name.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onTabChange('leader')}
+                    className="px-3.5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs shrink-0 whitespace-nowrap cursor-pointer"
+                  >
+                    Go to Leader Election
+                  </button>
+                </div>
+              )}
+
+              {/* Inline Alirada UID capture when signed-in citizen has none */}
+              {currentUser && !myAliradaUid && (
+                <form
+                  onSubmit={handleSaveInlineAliradaUid}
+                  className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                      Add Your Alirada UID Number to Pay or Get Paid
+                    </span>
+                    {onNavigateProfile && (
+                      <button
+                        type="button"
+                        onClick={onNavigateProfile}
+                        className="text-xs font-medium text-[#9A740B] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                      >
+                        Open Profile Settings
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={inlineAliradaUid}
+                      onChange={(e) => setInlineAliradaUid(e.target.value)}
+                      placeholder="Enter your Alirada UID (e.g. UID-1234)"
+                      maxLength={64}
+                      className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                    />
+                    <button
+                      type="submit"
+                      disabled={inlineAliradaBusy}
+                      className="px-4 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      {inlineAliradaBusy ? 'Saving UID...' : 'Save My Alirada UID'}
+                    </button>
+                  </div>
+                  {inlineAliradaError && (
+                    <div className="text-xs text-red-600 dark:text-red-400">{inlineAliradaError}</div>
+                  )}
+                </form>
+              )}
+
+              {/* Post-payment receipt confirmation only when widget returns without numeric points */}
+              {pendingQuickPayReceipt && (
+                <form
+                  onSubmit={handleConfirmPendingQuickPayReceipt}
+                  className="rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/5 p-4 space-y-3"
+                >
+                  <div className="text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                    Confirm Completed Alirada Receipt ({pendingQuickPayReceipt.orderNumber || pendingQuickPayReceipt.transactionId})
+                  </div>
+                  <p className="text-xs text-stone-600 dark:text-stone-300">
+                    The widget completed without transmitting the PTS total. Enter the exact PTS amount from your Alirada receipt to log it into {scopeName}&apos;s Leader Treasury:
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div className="sm:col-span-3">
+                      <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
+                        Receipt Amount (PTS)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={1000000}
+                        required
+                        value={receiptPointsInput}
+                        onChange={(e) => setReceiptPointsInput(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
+                        Receipt Note (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={receiptNoteInput}
+                        onChange={(e) => setReceiptNoteInput(e.target.value)}
+                        placeholder="Optional reference note..."
+                        maxLength={240}
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
+                    <div className="sm:col-span-4 flex gap-2">
+                      <button
+                        type="submit"
+                        disabled={quickPayBusy}
+                        className="flex-1 px-3 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        {quickPayBusy ? 'Logging...' : 'Log Receipt'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingQuickPayReceipt(null)}
+                        className="px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {quickPayError && (
+                <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400">
+                  {quickPayError}
+                </div>
+              )}
+              {quickPaySuccess && (
+                <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                  {quickPaySuccess}
+                </div>
+              )}
+            </div>
+
+            {/* Leader-Only Quick-Pay Widget & Target UID Trigger Configuration */}
+            {isElectedLeader && currentLeaderCandidate && leaderWinningVote && (
+              <div className="rounded-xl border border-[#D4AF37]/50 bg-white dark:bg-[#131720] p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                      <Settings2 className="w-4 h-4" />
+                      <span>Leader-Only Alirada Widget &amp; Target UID Trigger Setup</span>
+                    </div>
+                    <h3 className="font-cinzel text-base font-semibold text-stone-900 dark:text-stone-100">
+                      Configure Payment Services, Target UID Trigger &amp; Client Info Fields
+                    </h3>
+                    <p className="text-xs text-stone-500 dark:text-stone-400">
+                      Visible only to you as the elected {spec.shortLabel} Leader. Every completed payment posts atomically to both Client UID and Target UID ledgers via Alirada&apos;s <span className="font-mono">ALIRADA_WIDGET_TRIGGER</span> listener.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Step 1: General Widget Services */}
+                <div className="space-y-2 pt-2 border-t border-stone-200 dark:border-stone-800">
+                  <div className="text-xs font-semibold text-stone-800 dark:text-stone-200">
+                    1. General Widget Services (Select Accepted Payment Modes)
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {ALIRADA_SERVICES.map((svc) => {
+                      const active = enabledServicesInput.includes(svc.id as AliradaServiceType);
+                      return (
+                        <label
+                          key={svc.id}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                            active
+                              ? 'border-[#D4AF37] bg-[#D4AF37]/10 text-[#9A740B] dark:text-[#D4AF37] font-semibold'
+                              : 'border-stone-200 dark:border-stone-800 text-stone-600 dark:text-stone-300'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={() => {
+                              const id = svc.id as AliradaServiceType;
+                              setEnabledServicesInput((prev) =>
+                                prev.includes(id)
+                                  ? prev.length > 1
+                                    ? prev.filter((item) => item !== id)
+                                    : prev
+                                  : [...prev, id]
+                              );
+                            }}
+                          />
+                          <span>{svc.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Step 2: Optional External Trigger (Target UID) */}
+                <div className="space-y-3 pt-2 border-t border-stone-200 dark:border-stone-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-stone-800 dark:text-stone-200">
+                      2. Target UID &amp; Post-Payment External Trigger
+                    </span>
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-stone-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={triggerEnabledInput}
+                        onChange={(e) => setTriggerEnabledInput(e.target.checked)}
+                      />
+                      <span>Enable Post-Payment Trigger</span>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
+                        Target Leader Alirada UID
+                      </label>
+                      <input
+                        type="text"
+                        value={targetAliradaUidInput}
+                        onChange={(e) => setTargetAliradaUidInput(e.target.value)}
+                        placeholder={leaderAliradaUid || 'UID-1'}
+                        maxLength={64}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
+                        External Trigger Mode
+                      </label>
+                      <select
+                        value={triggerTypeInput}
+                        onChange={(e) => setTriggerTypeInput(e.target.value as AliradaTriggerType)}
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      >
+                        {ALIRADA_TRIGGER_MODES.map((mode) => (
+                          <option key={mode} value={mode}>
+                            {mode}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
+                        Target Lock Mode
+                      </label>
+                      <select
+                        value={targetLockModeInput}
+                        onChange={(e) =>
+                          setTargetLockModeInput(e.target.value as 'flexible' | 'locked')
+                        }
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      >
+                        <option value="flexible">Flexible (Funder confirms Target UID)</option>
+                        <option value="locked">Locked to Leader Target UID</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Step 3: Optional vs. Mandatory Client Info Fields */}
+                <div className="space-y-3 pt-2 border-t border-stone-200 dark:border-stone-800">
+                  <div className="text-xs font-semibold text-stone-800 dark:text-stone-200">
+                    3. Optional vs. Mandatory Client Info Fields
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                    <input
+                      type="text"
+                      value={newFieldName}
+                      onChange={(e) => setNewFieldName(e.target.value)}
+                      placeholder="Field label (e.g. Delivery Email, External Order #)..."
+                      maxLength={80}
+                      className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                    />
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-stone-700 dark:text-stone-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newFieldMandatory}
+                        onChange={(e) => setNewFieldMandatory(e.target.checked)}
+                      />
+                      <span>Mandatory</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newFieldName.trim() || clientFieldsInput.length >= 10) return;
+                        setClientFieldsInput((prev) => [
+                          ...prev,
+                          { name: newFieldName.trim(), mandatory: newFieldMandatory },
+                        ]);
+                        setNewFieldName('');
+                        setNewFieldMandatory(false);
+                      }}
+                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg border border-[#D4AF37]/50 text-[#9A740B] dark:text-[#D4AF37] text-xs font-semibold whitespace-nowrap cursor-pointer hover:bg-[#D4AF37]/10"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Field
+                    </button>
+                  </div>
+
+                  {clientFieldsInput.length > 0 && (
+                    <div className="space-y-1.5">
+                      {clientFieldsInput.map((cf, idx) => (
+                        <div
+                          key={`${cf.name}_${idx}`}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] text-xs"
+                        >
+                          <span className="font-medium text-stone-800 dark:text-stone-200">
+                            {cf.name}
+                          </span>
+                          <div className="flex items-center gap-3">
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-stone-600 dark:text-stone-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={cf.mandatory}
+                                onChange={() =>
+                                  setClientFieldsInput((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, mandatory: !item.mandatory } : item
+                                    )
+                                  )
+                                }
+                              />
+                              <span>Mandatory</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClientFieldsInput((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              aria-label={`Remove ${cf.name}`}
+                              className="text-red-500 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Step 4: Widget Code & Preview Token */}
+                <div className="space-y-3 pt-2 border-t border-stone-200 dark:border-stone-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-stone-800 dark:text-stone-200">
+                      4. Quick-Pay Widget Code &amp; Preview Token
+                    </span>
+                    <div className="flex flex-wrap gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const synced = buildLeaderTriggerPreviewToken(leaderPreviewTokenInput, {
+                            widgetCode: leaderWidgetCodeInput,
+                            targetUid: targetAliradaUidInput.trim() || leaderAliradaUid,
+                            triggerType: triggerEnabledInput ? triggerTypeInput : 'None',
+                            targetLockMode: targetLockModeInput,
+                            enabledServices: enabledServicesInput,
+                            requiredClientFields: clientFieldsInput,
+                          });
+                          setLeaderPreviewTokenInput(synced);
+                          setLeaderConfigNotice('Synced your widget settings into the Preview Token payload.');
+                        }}
+                        className="text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                      >
+                        Sync Settings into Preview Token
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLeaderWidgetCodeInput(
+                            aliradaConfig.quickPayWidgetCode || ALIRADA_QUICKPAY_CONFIG.widgetCode
+                          );
+                          setLeaderPreviewTokenInput(
+                            aliradaConfig.quickPayPreviewToken || ALIRADA_QUICKPAY_CONFIG.previewToken
+                          );
+                          setLeaderConfigNotice('Restored official default Quick-Pay token.');
+                        }}
+                        className="inline-flex items-center gap-1 text-xs text-stone-500 dark:text-stone-400 hover:underline cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        Reset Default Token
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div className="md:col-span-4">
+                      <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
+                        Widget Code
+                      </label>
+                      <input
+                        type="text"
+                        value={leaderWidgetCodeInput}
+                        onChange={(e) => setLeaderWidgetCodeInput(e.target.value)}
+                        placeholder="GPW-MJKG-3542"
+                        maxLength={64}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
+                    <div className="md:col-span-8">
+                      <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
+                        Quick-Pay Preview Token
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={leaderPreviewTokenInput}
+                        onChange={(e) => setLeaderPreviewTokenInput(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {leaderConfigError && (
+                  <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400">
+                    {leaderConfigError}
+                  </div>
+                )}
+                {leaderConfigNotice && (
+                  <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                    {leaderConfigNotice}
+                  </div>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={leaderConfigBusy || writesDisabled}
+                    onClick={() => void handleSaveLeaderConfig()}
+                    className="px-5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    {leaderConfigBusy ? 'Saving Configuration...' : 'Save Widget & Trigger Configuration'}
+                  </button>
                 </div>
               </div>
             )}
-          </div>
 
-          {renderProposalsSection(
-            ['department_discussion'],
-            `${spec.shortLabel} Department Discussions & Policy Ballots`,
-            'Propose Policy Option to Ballot',
-            'department_discussion'
-          )}
-        </div>
-      )}
+            {/* Leader Treasury Cause & Project Percentage Allocations (Visible to Everybody) */}
+            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                    <PieChart className="w-4 h-4" />
+                    <span>Public Cause &amp; Project Allocations ({scopeName})</span>
+                  </div>
+                  <h3 className="font-cinzel text-base font-semibold text-stone-900 dark:text-stone-100">
+                    Leader Treasury Distribution &amp; Calculated Project Amounts
+                  </h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-400">
+                    Everybody can see the exact percentage and calculated PTS funded for Force Funding and every Leader project.
+                  </p>
+                </div>
+              </div>
+
+              {/* Treasury Allocation KPI Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-3.5">
+                  <div className="text-[11px] text-stone-500 dark:text-stone-400 uppercase tracking-wider">
+                    Total Leader Treasury
+                  </div>
+                  <div className="font-mono text-xl font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums mt-0.5">
+                    {totalTreasuryPts.toLocaleString()} PTS
+                  </div>
+                </div>
+                <div className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-3.5">
+                  <div className="text-[11px] text-stone-500 dark:text-stone-400 uppercase tracking-wider">
+                    Allocated Across Causes
+                  </div>
+                  <div
+                    className={`font-mono text-xl font-bold tabular-nums mt-0.5 ${
+                      totalAllocPct > 100
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-stone-900 dark:text-stone-100'
+                    }`}
+                  >
+                    {totalAllocPct}% · {totalAllocPts.toLocaleString()} PTS
+                  </div>
+                </div>
+                <div className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-3.5">
+                  <div className="text-[11px] text-stone-500 dark:text-stone-400 uppercase tracking-wider">
+                    Unallocated Reserve
+                  </div>
+                  <div className="font-mono text-xl font-bold text-stone-700 dark:text-stone-300 tabular-nums mt-0.5">
+                    {unallocatedPct}% · {unallocatedPts.toLocaleString()} PTS
+                  </div>
+                </div>
+              </div>
+
+              {/* Causes List */}
+              <div className="space-y-3">
+                {displayedCauses.map((cause) => {
+                  const pct = Math.max(0, Math.min(100, Number(cause.percentage) || 0));
+                  const calcPts = Math.round(((totalTreasuryPts * pct) / 100) * 100) / 100;
+                  const isForce = Boolean(cause.isForce || cause.id === 'force_funding');
+                  return (
+                    <div
+                      key={cause.id}
+                      className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-4 space-y-2.5"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-sm text-stone-900 dark:text-stone-100">
+                              {cause.title}
+                            </span>
+                            <span className="text-[11px] font-mono uppercase tracking-wider text-[#9A740B] dark:text-[#D4AF37]">
+                              {cause.department}
+                            </span>
+                          </div>
+                          {cause.description && (
+                            <p className="text-xs text-stone-500 dark:text-stone-400">
+                              {cause.description}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3 shrink-0">
+                          {isElectedLeader ? (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step="0.5"
+                                value={pct}
+                                onChange={(e) => {
+                                  const nextVal = Math.max(
+                                    0,
+                                    Math.min(100, Number(e.target.value) || 0)
+                                  );
+                                  setDraftCauses((prev) =>
+                                    prev.map((item) =>
+                                      item.id === cause.id
+                                        ? { ...item, percentage: nextVal }
+                                        : item
+                                    )
+                                  );
+                                }}
+                                aria-label={`${cause.title} percentage`}
+                                className="w-20 px-2.5 py-1 text-xs font-mono tabular-nums rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                              />
+                              <span className="text-xs font-mono text-stone-500">%</span>
+                            </div>
+                          ) : (
+                            <span className="font-mono text-xs font-semibold text-stone-700 dark:text-stone-300 tabular-nums">
+                              {pct}%
+                            </span>
+                          )}
+
+                          <div className="text-right font-mono text-sm font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums min-w-[96px]">
+                            {calcPts.toLocaleString()} PTS
+                          </div>
+
+                          {isElectedLeader && !isForce && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraftCauses((prev) =>
+                                  prev.filter((item) => item.id !== cause.id)
+                                )
+                              }
+                              aria-label={`Remove ${cause.title}`}
+                              className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="w-full h-1.5 rounded bg-stone-200 dark:bg-stone-800 overflow-hidden">
+                        <div
+                          className="h-full bg-[#C59B27] dark:bg-[#D4AF37] transition-all"
+                          style={{ width: `${Math.min(100, pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Leader-Only Add Custom Cause / Project & Save Percentages */}
+              {isElectedLeader && currentLeaderCandidate && leaderWinningVote && (
+                <div className="pt-3 border-t border-stone-200 dark:border-stone-800 space-y-3">
+                  <div className="text-xs font-semibold text-stone-800 dark:text-stone-200">
+                    Add New Cause / Project Allocation
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">
+                        Project / Cause Title
+                      </label>
+                      <input
+                        type="text"
+                        value={newCauseTitle}
+                        onChange={(e) => setNewCauseTitle(e.target.value)}
+                        placeholder="e.g. Clean Water Grid or Youth Tech Lab"
+                        maxLength={120}
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">
+                        Department
+                      </label>
+                      <select
+                        value={newCauseDept}
+                        onChange={(e) => setNewCauseDept(e.target.value as LeaderCauseDepartment)}
+                        className="w-full px-2.5 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      >
+                        {CAUSE_DEPARTMENTS.filter((d) => d !== 'Force').map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">
+                        Share (%)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        value={newCausePct}
+                        onChange={(e) => setNewCausePct(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] text-stone-500 dark:text-stone-400 mb-1">
+                        Notes (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={newCauseDesc}
+                        onChange={(e) => setNewCauseDesc(e.target.value)}
+                        placeholder="Scope..."
+                        maxLength={240}
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newCauseTitle.trim() || draftCauses.length >= 20) return;
+                          const pct = Math.max(0, Math.min(100, Number(newCausePct) || 0));
+                          const newItem: LeaderFundingCause = {
+                            id: `cause_${Date.now().toString(36)}`,
+                            title: newCauseTitle.trim(),
+                            department: newCauseDept,
+                            ...(newCauseDesc.trim() ? { description: newCauseDesc.trim() } : {}),
+                            percentage: pct,
+                          };
+                          setDraftCauses((prev) => [...prev, newItem]);
+                          setNewCauseTitle('');
+                          setNewCauseDesc('');
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg border border-[#D4AF37]/50 text-[#9A740B] dark:text-[#D4AF37] hover:bg-[#D4AF37]/10 font-semibold text-xs whitespace-nowrap cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add Cause
+                      </button>
+                    </div>
+                  </div>
+
+                  {totalAllocPct > 100 && (
+                    <div className="text-xs text-red-600 dark:text-red-400 font-medium">
+                      Total percentage is {totalAllocPct}%. Reduce percentages so the total is 100% or less before saving.
+                    </div>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={leaderConfigBusy || writesDisabled || totalAllocPct > 100}
+                      onClick={() =>
+                        void handleSaveLeaderConfig(
+                          draftCauses,
+                          'Saved cause percentages and updated public calculated PTS allocations.'
+                        )
+                      }
+                      className="px-5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      {leaderConfigBusy ? 'Saving...' : 'Save Cause Percentages'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Leader Treasury Ledger Grouped Under Leader Name & Funder Info */}
+            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-cinzel text-base font-semibold text-stone-900 dark:text-stone-100">
+                    Leader Treasury &amp; Verified Funders ({scopeName})
+                  </h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-400">
+                    All Alirada Quick-Pay contributions are grouped under the receiving Leader with each funder&apos;s civic profile, Universal ID, Alirada UID, and trigger details.
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
+                  {totalTreasuryPts.toLocaleString()} PTS Total · {levelFundings.length}{' '}
+                  {levelFundings.length === 1 ? 'Contribution' : 'Contributions'}
+                </span>
+              </div>
+
+              {treasuryGroups.length === 0 ? (
+                <div className="p-5 rounded-lg border border-dashed border-stone-200 dark:border-stone-800 text-center text-xs text-stone-500 dark:text-stone-400">
+                  No treasury contributions recorded for {scopeName} yet. Elect a Leader and fund their Treasury using Alirada Quick-Pay above.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {treasuryGroups.map((group) => (
+                    <div
+                      key={group.leaderUid}
+                      className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-stone-200 dark:border-stone-800">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <UserBadge
+                            uid={group.leaderUid}
+                            displayName={group.leaderName}
+                            photoURL={group.leaderPhoto}
+                            subtitle={
+                              group.leaderAliradaUid
+                                ? `Leader Treasury · Alirada UID: ${group.leaderAliradaUid}`
+                                : 'Leader Treasury'
+                            }
+                            size="md"
+                          />
+                        </div>
+                        <div className="text-right font-mono text-xs tabular-nums">
+                          <div className="font-bold text-[#9A740B] dark:text-[#D4AF37]">
+                            {group.totalPts.toLocaleString()} PTS Raised
+                          </div>
+                          <div className="text-stone-500 dark:text-stone-400">
+                            {group.entries.length} {group.entries.length === 1 ? 'funder' : 'funders'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {group.entries.length === 0 ? (
+                        <div className="text-xs text-stone-500 dark:text-stone-400">
+                          No funders logged under {group.leaderName} yet.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-stone-200 dark:divide-stone-800">
+                          {group.entries.map((entry) => {
+                            const funderProf = allUsers.find((u) => u.uid === entry.funderUid);
+                            const createdMs = timestampToMs(entry.createdAt);
+                            return (
+                              <div
+                                key={entry.id}
+                                className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <UserBadge
+                                      uid={entry.funderUid}
+                                      displayName={funderProf?.displayName || entry.funderName}
+                                      photoURL={funderProf?.photoURL || entry.funderPhoto}
+                                      size="xs"
+                                    />
+                                    <span className="font-mono text-[11px] text-stone-500 dark:text-stone-400 notranslate" translate="no">
+                                      {entry.funderUniversalId || generateUniversalId(entry.funderUid)}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-[#9A740B] dark:text-[#D4AF37] notranslate" translate="no">
+                                      Alirada UID: {entry.funderAliradaUid}
+                                    </span>
+                                  </div>
+                                  {entry.note && (
+                                    <p className="text-stone-600 dark:text-stone-300">{entry.note}</p>
+                                  )}
+                                  {entry.clientInfoSummary && (
+                                    <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                                      Client Info: {entry.clientInfoSummary}
+                                    </p>
+                                  )}
+                                  <div className="font-mono text-[11px] text-stone-400">
+                                    Ref: {entry.orderNumber || entry.transactionId}
+                                    {entry.serviceType ? ` · ${entry.serviceType}` : ''}
+                                    {entry.triggerSource ? ` · ${entry.triggerSource}` : ''}
+                                    {createdMs > 0 ? ` · ${new Date(createdMs).toLocaleDateString()}` : ''}
+                                  </div>
+                                </div>
+                                <div className="font-mono font-bold text-sm text-[#9A740B] dark:text-[#D4AF37] tabular-nums shrink-0">
+                                  {entry.amountPts.toLocaleString()} PTS
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {renderProposalsSection(
+              ['department_discussion'],
+              `${spec.shortLabel} Department Discussions & Policy Ballots`,
+              'Propose Policy Option to Ballot',
+              'department_discussion'
+            )}
+          </div>
+        );
+      })()}
 
       {activeTab === 'entities' && (
         <div className="space-y-4">

@@ -644,7 +644,7 @@ service cloud.firestore {
           'leaderPhoto', 'leaderAliradaUid', 'funderUid', 'funderName',
           'funderPhoto', 'funderUniversalId', 'funderAliradaUid', 'amountPts',
           'currency', 'widgetCode', 'transactionId', 'orderNumber', 'triggerSource',
-          'note', 'status', 'createdAt'
+          'serviceType', 'clientInfoSummary', 'note', 'status', 'createdAt'
         ])
         && isValidId(data.id)
         && isValidLevel(data.level)
@@ -665,6 +665,8 @@ service cloud.firestore {
         && data.transactionId is string && data.transactionId.size() >= 1 && data.transactionId.size() <= 128
         && (!('orderNumber' in data) || (data.orderNumber is string && data.orderNumber.size() <= 128))
         && (!('triggerSource' in data) || (data.triggerSource is string && data.triggerSource.size() <= 40))
+        && (!('serviceType' in data) || (data.serviceType is string && data.serviceType.size() <= 64))
+        && (!('clientInfoSummary' in data) || (data.clientInfoSummary is string && data.clientInfoSummary.size() <= 500))
         && (!('note' in data) || (data.note is string && data.note.size() <= 300))
         && data.status == 'COMPLETED'
         && data.createdAt is timestamp;
@@ -680,8 +682,8 @@ service cloud.firestore {
           'id', 'level', 'scopeId', 'scopeName', 'leaderUid',
           'leaderCandidateId', 'leaderVoteId', 'targetAliradaUid',
           'triggerEnabled', 'triggerType', 'targetLockMode',
-          'widgetCode', 'previewToken', 'causes',
-          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+          'enabledServices', 'clientFields', 'widgetCode', 'previewToken',
+          'causes', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidLevel(data.level)
@@ -692,8 +694,14 @@ service cloud.firestore {
         && (!('leaderVoteId' in data) || (data.leaderVoteId is string && data.leaderVoteId.size() <= 300))
         && data.targetAliradaUid is string && data.targetAliradaUid.size() <= 64
         && data.triggerEnabled is bool
-        && data.triggerType in ['target_uid_p2p', 'on_success', 'on_trigger']
+        && data.triggerType in [
+          'None', 'Redirect URL', 'Webhook / Notification',
+          'Unlock Content / Access Grant', 'External Order Creation Sync',
+          'Manual Verification'
+        ]
         && data.targetLockMode in ['flexible', 'locked']
+        && (!('enabledServices' in data) || (data.enabledServices is list && data.enabledServices.size() <= 8 && (data.enabledServices.size() == 0 || data.enabledServices[0] is string)))
+        && (!('clientFields' in data) || (data.clientFields is list && data.clientFields.size() <= 10 && (data.clientFields.size() == 0 || data.clientFields[0] is map)))
         && (!('widgetCode' in data) || (data.widgetCode is string && data.widgetCode.size() >= 2 && data.widgetCode.size() <= 64))
         && (!('previewToken' in data) || (data.previewToken is string && data.previewToken.size() >= 10 && data.previewToken.size() <= 4000))
         && data.causes is list && data.causes.size() >= 1 && data.causes.size() <= 20
@@ -1443,7 +1451,8 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'scopeName', 'leaderUid', 'leaderCandidateId', 'leaderVoteId',
               'targetAliradaUid', 'triggerEnabled', 'triggerType', 'targetLockMode',
-              'widgetCode', 'previewToken', 'causes', 'updatedBy', 'updatedByName', 'updatedAt'
+              'enabledServices', 'clientFields', 'widgetCode', 'previewToken',
+              'causes', 'updatedBy', 'updatedByName', 'updatedAt'
             ]))
         );
     }

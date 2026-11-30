@@ -249,12 +249,37 @@ export interface TreasuryFunding {
   transactionId: string;
   orderNumber?: string;
   triggerSource?: string;
+  serviceType?: string;
+  clientInfoSummary?: string;
   note?: string;
   status: 'COMPLETED';
   createdAt?: unknown;
 }
 
 export type LeaderCauseDepartment = DepartmentName | 'Force' | 'General';
+
+export type AliradaServiceType =
+  | 'p2p_transfer'
+  | 'service_log'
+  | 'requested_servant'
+  | 'marketplace_order'
+  | 'project_investment'
+  | 'c2p_checkout'
+  | 'batch_payment'
+  | 'point_exchange';
+
+export type AliradaTriggerType =
+  | 'None'
+  | 'Redirect URL'
+  | 'Webhook / Notification'
+  | 'Unlock Content / Access Grant'
+  | 'External Order Creation Sync'
+  | 'Manual Verification';
+
+export interface AliradaClientFieldConfig {
+  name: string;
+  mandatory: boolean;
+}
 
 export interface LeaderFundingCause {
   id: string;
@@ -275,8 +300,10 @@ export interface LeaderTreasuryConfig {
   leaderVoteId?: string;
   targetAliradaUid: string;
   triggerEnabled: boolean;
-  triggerType: 'target_uid_p2p' | 'on_success' | 'on_trigger';
+  triggerType: AliradaTriggerType;
   targetLockMode: 'flexible' | 'locked';
+  enabledServices?: AliradaServiceType[];
+  clientFields?: AliradaClientFieldConfig[];
   widgetCode?: string;
   previewToken?: string;
   causes: LeaderFundingCause[];

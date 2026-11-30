@@ -307,7 +307,7 @@ export function PlatformGuideView({
             <span>Elections, Alirada UID &amp; Platform Funding</span>
           </div>
           <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
-            Every citizen must add their Alirada UID number in Profile &amp; Belongings to pay or get paid on platform services. Running as a Level Leader requires a {aliradaPoints} pts Alirada C2P contribution, and the Platform Funding Service in each level&apos;s Force tab uses Alirada Quick-Pay to send funds to the elected Leader&apos;s Alirada UID and log funders in the Leader Treasury. Voters can switch their choice at any time, and existing Family groups require acceptance from most active members.
+            Every citizen must add their Alirada UID number in Profile &amp; Belongings to pay or get paid on platform services. Running as a Level Leader requires a {aliradaPoints} pts Alirada C2P contribution. General Leader funding lives in each level&apos;s Departments tab using Alirada Quick-Pay (Leader UID &amp; Funder UID with no pre-order), where elected Leaders can configure accepted services, Target UID triggers, and percentage allocations across causes including Force Funding so everyone sees exact funded amounts. Voters can switch their choice at any time, and existing Family groups require acceptance from most active members.
           </p>
         </div>
       </section>

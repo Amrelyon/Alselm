@@ -808,8 +808,10 @@ export async function saveLeaderTreasuryConfig(params: {
   leaderVoteId?: string;
   targetAliradaUid: string;
   triggerEnabled: boolean;
-  triggerType: 'target_uid_p2p' | 'on_success' | 'on_trigger';
+  triggerType: LeaderTreasuryConfig['triggerType'];
   targetLockMode: 'flexible' | 'locked';
+  enabledServices?: LeaderTreasuryConfig['enabledServices'];
+  clientFields?: LeaderTreasuryConfig['clientFields'];
   widgetCode?: string;
   previewToken?: string;
   causes: LeaderFundingCause[];
@@ -851,6 +853,17 @@ export async function saveLeaderTreasuryConfig(params: {
     throw new Error(`Total cause allocation (${totalPct}%) cannot exceed 100%.`);
   }
 
+  const cleanServices = (params.enabledServices || [])
+    .filter((s) => typeof s === 'string' && s.trim())
+    .slice(0, 8);
+  const cleanClientFields = (params.clientFields || [])
+    .filter((f) => f.name.trim())
+    .slice(0, 10)
+    .map((f) => ({
+      name: f.name.trim().slice(0, 80),
+      mandatory: Boolean(f.mandatory),
+    }));
+
   try {
     const snap = await getDoc(ref);
     const payload: Record<string, unknown> = {
@@ -858,8 +871,10 @@ export async function saveLeaderTreasuryConfig(params: {
       leaderUid: params.leaderUid.slice(0, 128),
       targetAliradaUid: params.targetAliradaUid.trim().slice(0, 64),
       triggerEnabled: Boolean(params.triggerEnabled),
-      triggerType: params.triggerType,
+      triggerType: params.triggerType || 'None',
       targetLockMode: params.targetLockMode,
+      enabledServices: cleanServices.length > 0 ? cleanServices : ['p2p_transfer'],
+      clientFields: cleanClientFields,
       causes: finalCauses,
       updatedBy: params.actor.uid,
       updatedByName: params.actor.displayName.slice(0, 120),
@@ -909,6 +924,8 @@ export async function recordLeaderTreasuryFunding(params: {
   transactionId: string;
   orderNumber?: string;
   triggerSource?: string;
+  serviceType?: string;
+  clientInfoSummary?: string;
   note?: string;
 }): Promise<TreasuryFunding> {
   const cleanAmount = Math.max(1, Math.min(1000000, Math.round(Number(params.amountPts) || 1)));
@@ -948,6 +965,12 @@ export async function recordLeaderTreasuryFunding(params: {
   if (params.orderNumber) fundingPayload.orderNumber = params.orderNumber.trim().slice(0, 128);
   if (params.triggerSource?.trim()) {
     fundingPayload.triggerSource = params.triggerSource.trim().slice(0, 40);
+  }
+  if (params.serviceType?.trim()) {
+    fundingPayload.serviceType = params.serviceType.trim().slice(0, 64);
+  }
+  if (params.clientInfoSummary?.trim()) {
+    fundingPayload.clientInfoSummary = params.clientInfoSummary.trim().slice(0, 500);
   }
   if (params.note?.trim()) fundingPayload.note = params.note.trim().slice(0, 300);
 

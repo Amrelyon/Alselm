@@ -1227,7 +1227,7 @@ export function AdminPanelView({
                 Platform Funding Service — Alirada Quick-Pay Widget
               </div>
               <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-                Used in each level&apos;s Force &amp; Leader Treasury service so citizens fund the elected Leader&apos;s Alirada UID via <span className="font-mono">window.AliradaPayWidget.open(...)</span>.
+                Used as the default widget in each level&apos;s Departments &amp; Leader Treasury service so citizens fund the elected Leader&apos;s Alirada UID via <span className="font-mono">window.AliradaPayWidget.open(...)</span> (leaders can also configure their own Target UID trigger and cause percentages per level).
               </p>
             </div>
 

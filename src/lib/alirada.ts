@@ -42,12 +42,29 @@ export interface AliradaQuickPayOpenOptions {
   targetUid?: string;
   triggerType?: string;
   targetLockMode?: 'flexible' | 'locked';
+  enabledServices?: string[];
+  requiredClientFields?: Array<{ name: string; mandatory: boolean }>;
   autoRedirect?: boolean;
   onSuccess?: (tx: AliradaQuickPayPayload) => void;
   onTrigger?: (trg: AliradaQuickPayPayload) => void;
   onCancel?: () => void;
   onClose?: () => void;
   onError?: (err: unknown) => void;
+}
+
+export interface AliradaWidgetTriggerPayload {
+  tx_id?: string | number;
+  service_type?: string;
+  client_uid?: string;
+  target_uid?: string;
+  points?: number | string;
+  points_amount?: number | string;
+  amount?: number | string;
+  trigger_mode?: string;
+  redirect_url?: string;
+  client_info?: Record<string, unknown> | string;
+  order_number?: string;
+  [key: string]: unknown;
 }
 
 declare global {
@@ -74,6 +91,26 @@ export const ALIRADA_QUICKPAY_CONFIG = {
     'eyJ3aWRnZXRfY29kZSI6IkdQVy1NSktHLTM1NDIiLCJvd25lcl91aWQiOiJVSUQtMSIsInRpdGxlIjoiUHVibGljIEFsaXJhZGEgUXVpY2stUGF5IFdpZGdldCIsImRlc2NyaXB0aW9uIjoiUHVibGljIHBsYXRmb3JtIHdpZGdldDogc2lnbiBpbiB3aXRoIEFsaXJhZGEsIGVudGVyIHlvdXIgVUlEIGFuZCB0aGUgVGFyZ2V0IFVJRCB5b3UgYXJlIHBheWluZywgYW5kIGNvbXBsZXRlIGFueSBlbmFibGVkIHNlcnZpY2UuIiwiZW5hYmxlZF9zZXJ2aWNlcyI6WyJwMnBfdHJhbnNmZXIiXSwiYWxsb3dlZF9wbGF0Zm9ybV91cmxzIjpbImh0dHBzOi8vYWxzZWxtLmNvbSJdLCJzZXJ2aWNlX3BsYXRmb3JtX21hcCI6e30sInRhcmdldF9sb2NrX21vZGUiOiJmbGV4aWJsZSIsInRyaWdnZXJfdHlwZSI6Ik5vbmUiLCJyZXF1aXJlZF9jbGllbnRfZmllbGRzIjpbXX0',
 };
 
+export const ALIRADA_SERVICES: Array<{ id: string; label: string }> = [
+  { id: 'service_log', label: 'Service Log' },
+  { id: 'requested_servant', label: 'Requested Servant' },
+  { id: 'marketplace_order', label: 'Marketplace Order' },
+  { id: 'project_investment', label: 'Project Investment' },
+  { id: 'p2p_transfer', label: 'P2P Transfer' },
+  { id: 'c2p_checkout', label: 'C2P Checkout' },
+  { id: 'batch_payment', label: 'Batch Payment' },
+  { id: 'point_exchange', label: 'Point Exchange' },
+];
+
+export const ALIRADA_TRIGGER_MODES = [
+  'None',
+  'Redirect URL',
+  'Webhook / Notification',
+  'Unlock Content / Access Grant',
+  'External Order Creation Sync',
+  'Manual Verification',
+] as const;
+
 export function decodeQuickPayPreviewToken(token: string): Record<string, unknown> | null {
   try {
     const normalized = token.trim().replace(/-/g, '+').replace(/_/g, '/');
@@ -92,6 +129,8 @@ export function buildLeaderTriggerPreviewToken(
     targetUid?: string;
     triggerType?: string;
     targetLockMode?: 'flexible' | 'locked';
+    enabledServices?: string[];
+    requiredClientFields?: Array<{ name: string; mandatory: boolean }>;
   }
 ): string {
   const parsed = decodeQuickPayPreviewToken(baseToken || ALIRADA_QUICKPAY_CONFIG.previewToken);
@@ -99,13 +138,17 @@ export function buildLeaderTriggerPreviewToken(
   if (opts.widgetCode?.trim()) parsed.widget_code = opts.widgetCode.trim();
   if (opts.targetUid?.trim()) parsed.target_uid = opts.targetUid.trim();
   if (opts.targetLockMode) parsed.target_lock_mode = opts.targetLockMode;
-  if (opts.triggerType) {
-    parsed.trigger_type =
-      opts.triggerType === 'target_uid_p2p'
-        ? 'Target UID Payment'
-        : opts.triggerType === 'on_trigger'
-        ? 'Post-Payment Trigger'
-        : 'Payment Success';
+  if (opts.triggerType) parsed.trigger_type = opts.triggerType;
+  if (opts.enabledServices && opts.enabledServices.length > 0) {
+    parsed.enabled_services = opts.enabledServices;
+  }
+  if (opts.requiredClientFields) {
+    parsed.required_client_fields = opts.requiredClientFields.map((f) => ({
+      name: f.name,
+      label: f.name,
+      mandatory: Boolean(f.mandatory),
+      required: Boolean(f.mandatory),
+    }));
   }
   return btoa(JSON.stringify(parsed)).replace(/=+$/, '');
 }
@@ -180,6 +223,8 @@ export interface AliradaRuntimeConfig {
   targetUid?: string;
   triggerType?: string;
   targetLockMode?: 'flexible' | 'locked';
+  enabledServices?: string[];
+  requiredClientFields?: Array<{ name: string; mandatory: boolean }>;
 }
 
 export async function payCandidacyViaAlirada(
@@ -216,36 +261,54 @@ export interface QuickPayCompletionResult {
   pointsAmount?: number;
   payerUid?: string;
   targetUid?: string;
-  triggerSource: 'onSuccess' | 'onTrigger' | 'promise';
+  serviceType?: string;
+  clientInfoSummary?: string;
+  redirectUrl?: string;
+  triggerMode?: string;
+  triggerSource: 'ALIRADA_WIDGET_TRIGGER' | 'onSuccess' | 'onTrigger' | 'promise';
   widgetCode: string;
   rawPayload: AliradaQuickPayPayload;
 }
 
-function extractQuickPayFields(
-  payload: AliradaQuickPayPayload | undefined,
+function summarizeClientInfo(info: unknown): string | undefined {
+  if (!info) return undefined;
+  if (typeof info === 'string') return info.trim().slice(0, 500) || undefined;
+  if (typeof info === 'object') {
+    const entries = Object.entries(info as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+      .map(([k, v]) => `${k}: ${String(v).trim()}`);
+    return entries.length > 0 ? entries.join(' · ').slice(0, 500) : undefined;
+  }
+  return undefined;
+}
+
+export function extractQuickPayFields(
+  payload: AliradaQuickPayPayload | AliradaWidgetTriggerPayload | undefined,
   widgetCode: string,
   fallbackTxId: string,
-  triggerSource: 'onSuccess' | 'onTrigger' | 'promise',
+  triggerSource: QuickPayCompletionResult['triggerSource'],
   fallbackTargetUid?: string
 ): QuickPayCompletionResult {
-  const data = payload || {};
+  const data = (payload || {}) as AliradaQuickPayPayload & AliradaWidgetTriggerPayload;
   const nestedTx =
     data.transaction && typeof data.transaction === 'object'
       ? (data.transaction as AliradaQuickPayPayload)
       : undefined;
 
   const rawTxId =
-    data.transaction_id ??
     data.tx_id ??
+    data.transaction_id ??
     data.order_id ??
     data.reference ??
     data.id ??
+    nestedTx?.tx_id ??
     nestedTx?.transaction_id ??
     nestedTx?.id ??
     fallbackTxId;
 
   const rawOrderNum = data.order_number ?? nestedTx?.order_number;
   const rawPts =
+    data.points ??
     data.points_amount ??
     data.amount ??
     data.pts ??
@@ -254,14 +317,29 @@ function extractQuickPayFields(
     nestedTx?.amount;
   const parsedPts = rawPts !== undefined ? Number(rawPts) : NaN;
 
-  const payerUid =
-    typeof (data.payer_uid ?? data.sender_uid ?? nestedTx?.payer_uid) === 'string'
-      ? String(data.payer_uid ?? data.sender_uid ?? nestedTx?.payer_uid).trim()
-      : undefined;
+  const rawPayer = data.client_uid ?? data.payer_uid ?? data.sender_uid ?? nestedTx?.payer_uid;
+  const payerUid = typeof rawPayer === 'string' && rawPayer.trim() ? rawPayer.trim() : undefined;
+
+  const rawTarget = data.target_uid ?? data.recipient_uid ?? nestedTx?.target_uid;
   const targetUid =
-    typeof (data.target_uid ?? data.recipient_uid ?? nestedTx?.target_uid) === 'string'
-      ? String(data.target_uid ?? data.recipient_uid ?? nestedTx?.target_uid).trim()
-      : fallbackTargetUid;
+    typeof rawTarget === 'string' && rawTarget.trim() ? rawTarget.trim() : fallbackTargetUid;
+
+  const serviceType =
+    typeof data.service_type === 'string' && data.service_type.trim()
+      ? data.service_type.trim().slice(0, 64)
+      : undefined;
+
+  const triggerMode =
+    typeof data.trigger_mode === 'string' && data.trigger_mode.trim()
+      ? data.trigger_mode.trim().slice(0, 64)
+      : undefined;
+
+  const redirectUrl =
+    typeof data.redirect_url === 'string' && data.redirect_url.trim()
+      ? data.redirect_url.trim()
+      : undefined;
+
+  const clientInfoSummary = summarizeClientInfo(data.client_info);
 
   return {
     transactionId: String(rawTxId || fallbackTxId).slice(0, 128),
@@ -269,9 +347,13 @@ function extractQuickPayFields(
     pointsAmount: Number.isFinite(parsedPts) && parsedPts > 0 ? parsedPts : undefined,
     payerUid,
     targetUid,
+    serviceType,
+    clientInfoSummary,
+    redirectUrl,
+    triggerMode,
     triggerSource,
     widgetCode,
-    rawPayload: data,
+    rawPayload: data as AliradaQuickPayPayload,
   };
 }
 
@@ -296,17 +378,40 @@ export async function openAliradaQuickPayWidget(
     let settled = false;
     let triggerFallbackTimer: number | null = null;
 
+    const cleanup = () => {
+      window.removeEventListener('message', handleTriggerMessage);
+      if (triggerFallbackTimer !== null) {
+        window.clearTimeout(triggerFallbackTimer);
+        triggerFallbackTimer = null;
+      }
+    };
+
     const finishSuccess = (
-      payload: AliradaQuickPayPayload | undefined,
-      source: 'onSuccess' | 'onTrigger' | 'promise'
+      payload: AliradaQuickPayPayload | AliradaWidgetTriggerPayload | undefined,
+      source: QuickPayCompletionResult['triggerSource']
     ) => {
       if (settled) return;
       settled = true;
-      if (triggerFallbackTimer !== null) window.clearTimeout(triggerFallbackTimer);
+      cleanup();
       resolve(
         extractQuickPayFields(payload, widgetCode, fallbackTxId, source, configuredTargetUid)
       );
     };
+
+    const finishError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const handleTriggerMessage = (event: MessageEvent) => {
+      if (!event.data || event.data.type !== 'ALIRADA_WIDGET_TRIGGER') return;
+      const p = (event.data.payload || {}) as AliradaWidgetTriggerPayload;
+      finishSuccess(p, 'ALIRADA_WIDGET_TRIGGER');
+    };
+
+    window.addEventListener('message', handleTriggerMessage);
 
     try {
       const openPayload: AliradaQuickPayOpenOptions = {
@@ -314,47 +419,49 @@ export async function openAliradaQuickPayWidget(
         previewToken,
         autoRedirect: false,
         onSuccess: (tx) => {
-          finishSuccess(tx, 'onSuccess');
+          // Allow 180ms for ALIRADA_WIDGET_TRIGGER message if both arrive simultaneously
+          if (triggerFallbackTimer === null && !settled) {
+            triggerFallbackTimer = window.setTimeout(() => {
+              finishSuccess(tx, 'onSuccess');
+            }, 180);
+          }
         },
         onTrigger: (trg) => {
-          // Wait briefly in case onSuccess fires immediately alongside onTrigger
           if (triggerFallbackTimer === null && !settled) {
             triggerFallbackTimer = window.setTimeout(() => {
               finishSuccess(trg, 'onTrigger');
-            }, 350);
+            }, 250);
           }
         },
         onCancel: () => {
-          if (settled) return;
-          settled = true;
-          if (triggerFallbackTimer !== null) window.clearTimeout(triggerFallbackTimer);
-          reject(new Error('Alirada Quick-Pay transfer was cancelled.'));
+          finishError(new Error('Alirada Quick-Pay transfer was cancelled.'));
         },
         onClose: () => {
           window.setTimeout(() => {
             if (!settled) {
-              settled = true;
-              if (triggerFallbackTimer !== null) window.clearTimeout(triggerFallbackTimer);
-              reject(new Error('Alirada Quick-Pay widget closed before completion.'));
+              finishError(new Error('Alirada Quick-Pay widget closed before completion.'));
             }
-          }, 400);
+          }, 450);
         },
         onError: (err) => {
-          if (settled) return;
-          settled = true;
-          if (triggerFallbackTimer !== null) window.clearTimeout(triggerFallbackTimer);
-          reject(err instanceof Error ? err : new Error('Alirada Quick-Pay failed.'));
+          finishError(err instanceof Error ? err : new Error('Alirada Quick-Pay failed.'));
         },
       };
 
       if (configuredTargetUid) {
         openPayload.targetUid = configuredTargetUid;
       }
-      if (config?.triggerType) {
+      if (config?.triggerType && config.triggerType !== 'None') {
         openPayload.triggerType = config.triggerType;
       }
       if (config?.targetLockMode) {
         openPayload.targetLockMode = config.targetLockMode;
+      }
+      if (config?.enabledServices && config.enabledServices.length > 0) {
+        openPayload.enabledServices = config.enabledServices;
+      }
+      if (config?.requiredClientFields && config.requiredClientFields.length > 0) {
+        openPayload.requiredClientFields = config.requiredClientFields;
       }
 
       const maybePromise = window.AliradaPayWidget!.open(openPayload);
@@ -362,21 +469,21 @@ export async function openAliradaQuickPayWidget(
       if (maybePromise && typeof (maybePromise as Promise<unknown>).then === 'function') {
         (maybePromise as Promise<AliradaQuickPayPayload | undefined>).then(
           (res) => {
-            if (res && !settled) finishSuccess(res, 'promise');
+            if (res && !settled) {
+              window.setTimeout(() => {
+                if (!settled) finishSuccess(res, 'promise');
+              }, 200);
+            }
           },
           (err) => {
-            if (!settled) {
-              settled = true;
-              reject(err instanceof Error ? err : new Error('Alirada Quick-Pay failed.'));
-            }
+            finishError(err instanceof Error ? err : new Error('Alirada Quick-Pay failed.'));
           }
         );
       }
     } catch (err) {
-      if (!settled) {
-        settled = true;
-        reject(err instanceof Error ? err : new Error('Unable to open Alirada Quick-Pay widget.'));
-      }
+      finishError(
+        err instanceof Error ? err : new Error('Unable to open Alirada Quick-Pay widget.')
+      );
     }
   });
 }
