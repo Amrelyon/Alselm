@@ -289,11 +289,24 @@ export function extractQuickPayFields(
   triggerSource: QuickPayCompletionResult['triggerSource'],
   fallbackTargetUid?: string
 ): QuickPayCompletionResult {
-  const data = (payload || {}) as AliradaQuickPayPayload & AliradaWidgetTriggerPayload;
-  const nestedTx =
-    data.transaction && typeof data.transaction === 'object'
-      ? (data.transaction as AliradaQuickPayPayload)
+  const raw = (payload || {}) as AliradaQuickPayPayload & AliradaWidgetTriggerPayload;
+  const nestedPayload =
+    raw.payload && typeof raw.payload === 'object'
+      ? (raw.payload as AliradaQuickPayPayload & AliradaWidgetTriggerPayload)
       : undefined;
+  const nestedTx =
+    raw.transaction && typeof raw.transaction === 'object'
+      ? (raw.transaction as AliradaQuickPayPayload)
+      : undefined;
+  const nestedReceipt =
+    raw.receipt && typeof raw.receipt === 'object'
+      ? (raw.receipt as AliradaQuickPayPayload)
+      : undefined;
+
+  const data = {
+    ...(nestedPayload || {}),
+    ...raw,
+  } as AliradaQuickPayPayload & AliradaWidgetTriggerPayload;
 
   const rawTxId =
     data.tx_id ??
@@ -304,9 +317,21 @@ export function extractQuickPayFields(
     nestedTx?.tx_id ??
     nestedTx?.transaction_id ??
     nestedTx?.id ??
+    nestedReceipt?.tx_id ??
+    nestedReceipt?.order_id ??
     fallbackTxId;
 
-  const rawOrderNum = data.order_number ?? nestedTx?.order_number;
+  const rawOrderNum =
+    data.receipt_number ??
+    data.receipt_code ??
+    data.confirmation_code ??
+    data.reference_code ??
+    data.order_number ??
+    data.reference ??
+    nestedTx?.order_number ??
+    nestedReceipt?.order_number ??
+    nestedReceipt?.receipt_number;
+
   const rawPts =
     data.points ??
     data.points_amount ??
@@ -314,13 +339,23 @@ export function extractQuickPayFields(
     data.pts ??
     data.total ??
     nestedTx?.points_amount ??
-    nestedTx?.amount;
+    nestedTx?.amount ??
+    nestedReceipt?.points_amount;
   const parsedPts = rawPts !== undefined ? Number(rawPts) : NaN;
 
-  const rawPayer = data.client_uid ?? data.payer_uid ?? data.sender_uid ?? nestedTx?.payer_uid;
+  const rawPayer =
+    data.client_uid ??
+    data.payer_uid ??
+    data.sender_uid ??
+    nestedTx?.payer_uid ??
+    nestedReceipt?.payer_uid;
   const payerUid = typeof rawPayer === 'string' && rawPayer.trim() ? rawPayer.trim() : undefined;
 
-  const rawTarget = data.target_uid ?? data.recipient_uid ?? nestedTx?.target_uid;
+  const rawTarget =
+    data.target_uid ??
+    data.recipient_uid ??
+    nestedTx?.target_uid ??
+    nestedReceipt?.target_uid;
   const targetUid =
     typeof rawTarget === 'string' && rawTarget.trim() ? rawTarget.trim() : fallbackTargetUid;
 
@@ -340,10 +375,12 @@ export function extractQuickPayFields(
       : undefined;
 
   const clientInfoSummary = summarizeClientInfo(data.client_info);
+  const cleanTxId = String(rawTxId || fallbackTxId).trim().slice(0, 128);
+  const cleanOrderNum = rawOrderNum ? String(rawOrderNum).trim().slice(0, 128) : undefined;
 
   return {
-    transactionId: String(rawTxId || fallbackTxId).slice(0, 128),
-    orderNumber: rawOrderNum ? String(rawOrderNum).slice(0, 128) : undefined,
+    transactionId: cleanTxId,
+    orderNumber: cleanOrderNum || cleanTxId,
     pointsAmount: Number.isFinite(parsedPts) && parsedPts > 0 ? parsedPts : undefined,
     payerUid,
     targetUid,
@@ -376,73 +413,105 @@ export async function openAliradaQuickPayWidget(
 
   return new Promise<QuickPayCompletionResult>((resolve, reject) => {
     let settled = false;
-    let triggerFallbackTimer: number | null = null;
+    let mergeTimer: number | null = null;
+    let mergedPayload: Record<string, unknown> = {};
+    let bestSource: QuickPayCompletionResult['triggerSource'] = 'onSuccess';
+    let hasCompletionEvent = false;
 
     const cleanup = () => {
       window.removeEventListener('message', handleTriggerMessage);
-      if (triggerFallbackTimer !== null) {
-        window.clearTimeout(triggerFallbackTimer);
-        triggerFallbackTimer = null;
+      if (mergeTimer !== null) {
+        window.clearTimeout(mergeTimer);
+        mergeTimer = null;
       }
     };
 
-    const finishSuccess = (
-      payload: AliradaQuickPayPayload | AliradaWidgetTriggerPayload | undefined,
-      source: QuickPayCompletionResult['triggerSource']
-    ) => {
+    const settleOnce = () => {
       if (settled) return;
       settled = true;
       cleanup();
       resolve(
-        extractQuickPayFields(payload, widgetCode, fallbackTxId, source, configuredTargetUid)
+        extractQuickPayFields(
+          mergedPayload as AliradaQuickPayPayload,
+          widgetCode,
+          fallbackTxId,
+          bestSource,
+          configuredTargetUid
+        )
       );
+    };
+
+    const scheduleCompletion = (
+      payload: AliradaQuickPayPayload | AliradaWidgetTriggerPayload | undefined,
+      source: QuickPayCompletionResult['triggerSource'],
+      immediate: boolean
+    ) => {
+      if (settled) return;
+      hasCompletionEvent = true;
+      const incomingObj =
+        payload && typeof payload === 'object'
+          ? (payload as Record<string, unknown>)
+          : {};
+      mergedPayload = { ...mergedPayload, ...incomingObj };
+      if (source === 'ALIRADA_WIDGET_TRIGGER' || !bestSource) {
+        bestSource = source;
+      }
+
+      if (immediate) {
+        settleOnce();
+        return;
+      }
+      if (mergeTimer === null) {
+        mergeTimer = window.setTimeout(settleOnce, 350);
+      }
     };
 
     const finishError = (err: Error) => {
       if (settled) return;
+      if (hasCompletionEvent) {
+        settleOnce();
+        return;
+      }
       settled = true;
       cleanup();
       reject(err);
     };
 
     const handleTriggerMessage = (event: MessageEvent) => {
-      if (!event.data || event.data.type !== 'ALIRADA_WIDGET_TRIGGER') return;
-      const p = (
-        event.data.payload && typeof event.data.payload === 'object'
-          ? event.data.payload
-          : event.data
-      ) as AliradaWidgetTriggerPayload;
-      finishSuccess(p, 'ALIRADA_WIDGET_TRIGGER');
+      if (!event.data) return;
+      if (event.data.type === 'ALIRADA_WIDGET_TRIGGER') {
+        const p = (
+          event.data.payload && typeof event.data.payload === 'object'
+            ? event.data.payload
+            : event.data
+        ) as AliradaWidgetTriggerPayload;
+        scheduleCompletion(p, 'ALIRADA_WIDGET_TRIGGER', false);
+      }
     };
 
     window.addEventListener('message', handleTriggerMessage);
 
     try {
-      const openPayload: AliradaQuickPayOpenOptions = {
+      const openPayload: AliradaQuickPayOpenOptions & { closeOnSuccess?: boolean; closeDelayMs?: number } = {
         widgetCode,
         previewToken,
         autoRedirect: false,
+        closeOnSuccess: true,
+        closeDelayMs: 650,
         onSuccess: (tx) => {
-          // Allow 180ms for ALIRADA_WIDGET_TRIGGER message if both arrive simultaneously
-          if (triggerFallbackTimer === null && !settled) {
-            triggerFallbackTimer = window.setTimeout(() => {
-              finishSuccess(tx, 'onSuccess');
-            }, 180);
-          }
+          scheduleCompletion(tx, 'onSuccess', false);
         },
         onTrigger: (trg) => {
-          if (triggerFallbackTimer === null && !settled) {
-            triggerFallbackTimer = window.setTimeout(() => {
-              finishSuccess(trg, 'onTrigger');
-            }, 250);
-          }
+          scheduleCompletion(trg, 'onTrigger', false);
         },
         onCancel: () => {
           finishError(new Error('Alirada Quick-Pay transfer was cancelled.'));
         },
         onClose: () => {
           window.setTimeout(() => {
-            if (!settled) {
+            if (hasCompletionEvent) {
+              settleOnce();
+            } else if (!settled) {
               finishError(new Error('Alirada Quick-Pay widget closed before completion.'));
             }
           }, 450);
@@ -474,9 +543,7 @@ export async function openAliradaQuickPayWidget(
         (maybePromise as Promise<AliradaQuickPayPayload | undefined>).then(
           (res) => {
             if (res && !settled) {
-              window.setTimeout(() => {
-                if (!settled) finishSuccess(res, 'promise');
-              }, 200);
+              scheduleCompletion(res, 'promise', false);
             }
           },
           (err) => {

@@ -287,9 +287,7 @@
             "family_member_removed",
             "admin_moderation",
             "global_court_review",
-            "treasury_payment_pending",
-            "treasury_payment_confirmed",
-            "treasury_payment_rejected"
+            "treasury_payment_received"
           ]
         },
         "title": { "type": "string", "minLength": 1, "maxLength": 180 },
@@ -510,7 +508,7 @@
     },
     "TreasuryFunding": {
       "title": "TreasuryFunding",
-      "description": "Alirada Quick-Pay treasury contribution grouped under the target elected Leader, counted only after exclusive Receiver confirmation.",
+      "description": "Automatic immutable Alirada Quick-Pay treasury contribution grouped under the target elected Leader with Receipt/Reference code.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -535,14 +533,8 @@
         "serviceType": { "type": "string", "maxLength": 64 },
         "clientInfoSummary": { "type": "string", "maxLength": 500 },
         "note": { "type": "string", "maxLength": 300 },
-        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "REJECTED"] },
-        "confirmedByUid": { "type": "string", "maxLength": 128 },
-        "confirmedByName": { "type": "string", "maxLength": 120 },
-        "confirmedAt": { "type": "string", "format": "date-time" },
-        "rejectedByUid": { "type": "string", "maxLength": 128 },
-        "rejectionNote": { "type": "string", "maxLength": 300 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "status": { "type": "string", "enum": ["COMPLETED"] },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id", "level", "scopeId", "scopeName", "leaderUid", "leaderName",

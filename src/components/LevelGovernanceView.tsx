@@ -5,7 +5,6 @@ import {
   Building2,
   Check,
   CheckCircle2,
-  Clock,
   Coins,
   Copy,
   Crown,
@@ -38,8 +37,6 @@ import {
 import {
   castChangeableVote,
   completeApprovedFamilyJoin,
-  confirmDirectTreasuryReceiptByReceiver,
-  confirmTreasuryFundingByReceiver,
   createProposal,
   editCandidateWithHistory,
   getEffectiveLeaderCauses,
@@ -49,13 +46,12 @@ import {
   isEligibleToVoteLevelLeader,
   joinOrFundForce,
   recordAliradaPayment,
+  recordLeaderTreasuryFunding,
   registerCandidate,
-  rejectTreasuryFundingByReceiver,
   requestJoinFamily,
   requestRemoveFamilyMember,
   saveLeaderTreasuryConfig,
   saveMyAliradaUid,
-  submitPendingTreasuryFunding,
   timestampToMs,
   voteFamilyJoinRequest,
   voteFamilyRemovalRequest,
@@ -160,7 +156,6 @@ export function LevelGovernanceView({
   onTabChange,
   onScopeChange,
   currentUser,
-  userEmail,
   allUsers,
   jurisdictions,
   entities,
@@ -187,7 +182,6 @@ export function LevelGovernanceView({
   const spec = LEVEL_SPECS[level];
   const currentYear = new Date().getFullYear();
   const isGroupBlocked = Boolean(blockedGroupIds?.has(scopeId));
-  const isBootstrapOwner = Boolean(userEmail === 'amrelyon@gmail.com');
   const writesDisabled = isGroupBlocked || isUserRestricted;
   const [familyBusy, setFamilyBusy] = useState(false);
 
@@ -197,7 +191,7 @@ export function LevelGovernanceView({
   const [quickPaySuccess, setQuickPaySuccess] = useState<string | null>(null);
   const [copiedLeaderAlirada, setCopiedLeaderAlirada] = useState(false);
 
-  // Post-payment fallback pending submission (shown only if SDK completes without numeric points)
+  // Post-payment fallback entry only when Alirada SDK returns without numeric points
   const [pendingQuickPayReceipt, setPendingQuickPayReceipt] = useState<{
     transactionId: string;
     orderNumber?: string;
@@ -211,18 +205,6 @@ export function LevelGovernanceView({
   const [receiptPointsInput, setReceiptPointsInput] = useState('50');
   const [receiptTxRefInput, setReceiptTxRefInput] = useState('');
   const [receiptNoteInput, setReceiptNoteInput] = useState('');
-
-  // Receiver-only confirmation / rejection & direct receipt controls
-  const [receiverConfirmBusyId, setReceiverConfirmBusyId] = useState<string | null>(null);
-  const [receiverConfirmPtsMap, setReceiverConfirmPtsMap] = useState<Record<string, string>>({});
-  const [receiverConfirmNoteMap, setReceiverConfirmNoteMap] = useState<Record<string, string>>({});
-  const [directReceiptOpen, setDirectReceiptOpen] = useState(false);
-  const [directReceiptFunderUid, setDirectReceiptFunderUid] = useState('');
-  const [directReceiptFunderAliradaUid, setDirectReceiptFunderAliradaUid] = useState('');
-  const [directReceiptTxId, setDirectReceiptTxId] = useState('');
-  const [directReceiptPts, setDirectReceiptPts] = useState('50');
-  const [directReceiptNote, setDirectReceiptNote] = useState('');
-  const [directReceiptBusy, setDirectReceiptBusy] = useState(false);
 
   // Leader-only Quick-Pay Widget & Trigger Config + Cause Percentages state
   const [targetAliradaUidInput, setTargetAliradaUidInput] = useState('');
@@ -336,14 +318,14 @@ export function LevelGovernanceView({
   const leaderAliradaUid = leaderProfile?.aliradaUid?.trim() || '';
   const myAliradaUid = currentUser?.aliradaUid?.trim() || '';
 
-  // Force Members, Leader Treasury & Cause Allocations (ONLY Receiver-confirmed COMPLETED payments count toward totals)
+  // Force Members, Leader Treasury & Cause Allocations (automatic immutable ledger entries)
   const levelForceMembers = forceMembers.filter((f) => f.level === level && f.scopeId === scopeId);
   const myForceMember = currentUser ? levelForceMembers.find((f) => f.uid === currentUser.uid) : undefined;
   const totalForceUsd = levelForceMembers.reduce((sum, f) => sum + (f.totalFundedUsd || 0), 0);
   const levelFundings = treasuryFundings.filter((f) => f.level === level && f.scopeId === scopeId);
-  const completedLevelFundings = levelFundings.filter((f) => f.status === 'COMPLETED');
-  const pendingLevelFundings = levelFundings.filter((f) => f.status === 'PENDING');
-  const rejectedLevelFundings = levelFundings.filter((f) => f.status === 'REJECTED');
+  const completedLevelFundings = levelFundings.filter(
+    (f) => (f.status as string) !== 'REJECTED'
+  );
   const totalTreasuryPts = completedLevelFundings.reduce((sum, f) => sum + (f.amountPts || 0), 0);
   const activeLeaderConfig = leaderTreasuryConfigs.find(
     (c) => c.id === `${level}_${scopeId}`
@@ -483,7 +465,7 @@ export function LevelGovernanceView({
     }
   };
 
-  const submitIssuerTreasuryResult = async (opts: {
+  const finalizeQuickPayFunding = async (opts: {
     pointsAmount: number;
     transactionId: string;
     orderNumber?: string;
@@ -496,7 +478,7 @@ export function LevelGovernanceView({
     note?: string;
   }) => {
     if (!currentUser || !currentLeaderCandidate || !leaderWinningVote) return;
-    const recorded = await submitPendingTreasuryFunding({
+    const recorded = await recordLeaderTreasuryFunding({
       level,
       scopeId,
       scopeName,
@@ -517,7 +499,7 @@ export function LevelGovernanceView({
       existingLevelFundings: levelFundings,
     });
     setQuickPaySuccess(
-      `Submitted ${recorded.amountPts.toLocaleString()} PTS transfer (Ref: ${recorded.orderNumber || recorded.transactionId}). Awaiting confirmation from ${recorded.leaderName} — only the Receiver can confirm and credit this payment.`
+      `Added ${recorded.amountPts.toLocaleString()} PTS under Leader ${recorded.leaderName}'s Treasury Ledger. Receipt / Ref: ${recorded.orderNumber || recorded.transactionId}.`
     );
     if (opts.redirectUrl && /^https?:\/\//i.test(opts.redirectUrl)) {
       window.location.assign(opts.redirectUrl);
@@ -551,7 +533,7 @@ export function LevelGovernanceView({
       });
 
       if (result.pointsAmount && result.pointsAmount > 0) {
-        await submitIssuerTreasuryResult({
+        await finalizeQuickPayFunding({
           pointsAmount: result.pointsAmount,
           transactionId: result.transactionId,
           orderNumber: result.orderNumber,
@@ -586,19 +568,19 @@ export function LevelGovernanceView({
     }
   };
 
-  const handleSubmitPendingQuickPayReceipt = async (e: React.FormEvent) => {
+  const handleSaveQuickPayReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingQuickPayReceipt || quickPayBusy) return;
     const pts = Math.max(1, Math.min(1000000, Math.round(Number(receiptPointsInput) || 0)));
     if (!pts) {
-      setQuickPayError('Enter the PTS amount you sent in Alirada for the Receiver to verify.');
+      setQuickPayError('Enter the PTS amount paid in Alirada.');
       return;
     }
     const cleanTxRef = (receiptTxRefInput || pendingQuickPayReceipt.transactionId).trim();
     setQuickPayBusy(true);
     setQuickPayError(null);
     try {
-      await submitIssuerTreasuryResult({
+      await finalizeQuickPayFunding({
         pointsAmount: pts,
         transactionId: cleanTxRef || pendingQuickPayReceipt.transactionId,
         orderNumber: receiptTxRefInput.trim() || pendingQuickPayReceipt.orderNumber,
@@ -615,128 +597,10 @@ export function LevelGovernanceView({
       setReceiptNoteInput('');
     } catch (err) {
       setQuickPayError(
-        err instanceof Error ? err.message : 'Unable to submit pending treasury transfer.'
+        err instanceof Error ? err.message : 'Unable to record treasury receipt.'
       );
     } finally {
       setQuickPayBusy(false);
-    }
-  };
-
-  const handleReceiverConfirmPending = async (entry: TreasuryFunding) => {
-    if (!currentUser || receiverConfirmBusyId || currentUser.uid !== entry.leaderUid) return;
-    const overridePtsRaw = receiverConfirmPtsMap[entry.id];
-    const pts = overridePtsRaw
-      ? Math.max(1, Math.min(1000000, Math.round(Number(overridePtsRaw) || 0)))
-      : entry.amountPts;
-    if (!pts) {
-      setQuickPayError('Enter a valid PTS amount received.');
-      return;
-    }
-    setReceiverConfirmBusyId(entry.id);
-    setQuickPayError(null);
-    setQuickPaySuccess(null);
-    try {
-      await confirmTreasuryFundingByReceiver({
-        funding: entry,
-        receiver: currentUser,
-        confirmedAmountPts: pts,
-        note: receiverConfirmNoteMap[entry.id],
-      });
-      setQuickPaySuccess(
-        `Confirmed receipt of ${pts.toLocaleString()} PTS from ${entry.funderName} (Ref: ${entry.orderNumber || entry.transactionId}).`
-      );
-    } catch (err) {
-      setQuickPayError(err instanceof Error ? err.message : 'Unable to confirm payment receipt.');
-    } finally {
-      setReceiverConfirmBusyId(null);
-    }
-  };
-
-  const handleReceiverRejectPending = async (
-    entry: TreasuryFunding,
-    allowAdminVoid = false
-  ) => {
-    if (!currentUser || receiverConfirmBusyId) return;
-    if (currentUser.uid !== entry.leaderUid && !allowAdminVoid) return;
-    setReceiverConfirmBusyId(entry.id);
-    setQuickPayError(null);
-    setQuickPaySuccess(null);
-    try {
-      await rejectTreasuryFundingByReceiver({
-        funding: entry,
-        actor: currentUser,
-        rejectionNote:
-          receiverConfirmNoteMap[entry.id] ||
-          (allowAdminVoid ? 'Voided duplicate payment record' : undefined),
-        allowAdminVoid,
-      });
-      setQuickPaySuccess(
-        allowAdminVoid
-          ? `Voided duplicate record (${entry.orderNumber || entry.transactionId}).`
-          : `Marked pending payment (${entry.orderNumber || entry.transactionId}) as rejected.`
-      );
-    } catch (err) {
-      setQuickPayError(err instanceof Error ? err.message : 'Unable to update payment status.');
-    } finally {
-      setReceiverConfirmBusyId(null);
-    }
-  };
-
-  const handleReceiverDirectReceipt = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (
-      !currentUser ||
-      !isElectedLeader ||
-      !currentLeaderCandidate ||
-      !leaderWinningVote ||
-      directReceiptBusy
-    ) {
-      return;
-    }
-    const pts = Math.max(1, Math.min(1000000, Math.round(Number(directReceiptPts) || 0)));
-    if (!pts || !directReceiptTxId.trim() || !directReceiptFunderAliradaUid.trim()) {
-      setQuickPayError('Enter the Funder Alirada UID, Transaction/Order ID, and exact PTS received.');
-      return;
-    }
-    const matchedFunder =
-      allUsers.find((u) => u.uid === directReceiptFunderUid) ||
-      allUsers.find(
-        (u) =>
-          (u.aliradaUid || '').trim().toLowerCase() ===
-          directReceiptFunderAliradaUid.trim().toLowerCase()
-      );
-    setDirectReceiptBusy(true);
-    setQuickPayError(null);
-    setQuickPaySuccess(null);
-    try {
-      const res = await confirmDirectTreasuryReceiptByReceiver({
-        level,
-        scopeId,
-        scopeName,
-        receiver: currentUser,
-        leaderAliradaUid: effectiveTargetAliradaUid || undefined,
-        funderProfile: matchedFunder,
-        funderAliradaUid: directReceiptFunderAliradaUid.trim(),
-        amountPts: pts,
-        widgetCode: quickPayWidgetCode,
-        transactionId: directReceiptTxId.trim(),
-        note: directReceiptNote.trim() || undefined,
-        existingLevelFundings: levelFundings,
-      });
-      setQuickPaySuccess(
-        res.mode === 'confirmed_existing'
-          ? `Confirmed existing pending payment (${directReceiptTxId.trim()}) for ${pts.toLocaleString()} PTS without creating a duplicate.`
-          : `Confirmed and credited ${pts.toLocaleString()} PTS receipt (${directReceiptTxId.trim()}) under your Leader Treasury.`
-      );
-      setDirectReceiptFunderUid('');
-      setDirectReceiptFunderAliradaUid('');
-      setDirectReceiptTxId('');
-      setDirectReceiptNote('');
-      setDirectReceiptOpen(false);
-    } catch (err) {
-      setQuickPayError(err instanceof Error ? err.message : 'Unable to confirm direct receipt.');
-    } finally {
-      setDirectReceiptBusy(false);
     }
   };
 
@@ -1918,7 +1782,7 @@ export function LevelGovernanceView({
                     Fund {scopeName} Elected Leader Treasury
                   </h3>
                   <p className="text-xs text-stone-500 dark:text-stone-400">
-                    No pre-order required. Sign in with Alirada using your Funder UID and the Target Leader UID below — transfers stay pending until the receiving Leader confirms receipt so payments are never duplicated.
+                    No pre-order required. Sign in with Alirada using your Funder UID and the Target Leader UID below — every completed payment is automatically added to the Leader&apos;s funding ledger with its Receipt / Reference code and cannot be voided.
                   </p>
                 </div>
               </div>
@@ -2103,22 +1967,22 @@ export function LevelGovernanceView({
                 </form>
               )}
 
-              {/* Post-payment pending submission only when widget returns without numeric points */}
+              {/* Fallback entry only when Alirada SDK returns without numeric points */}
               {pendingQuickPayReceipt && (
                 <form
-                  onSubmit={handleSubmitPendingQuickPayReceipt}
+                  onSubmit={handleSaveQuickPayReceipt}
                   className="rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/5 p-4 space-y-3"
                 >
                   <div className="text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
-                    Submit Pending Alirada Transfer for Receiver Confirmation
+                    Record Completed Alirada Transfer Receipt
                   </div>
                   <p className="text-xs text-stone-600 dark:text-stone-300">
-                    The widget completed without transmitting the PTS total. Submit your sent PTS amount and Alirada Reference ID so the receiving Leader ({leaderProfile?.displayName || currentLeaderCandidate?.displayName}) can confirm receipt — only the Receiver can confirm payments.
+                    The widget completed without transmitting the numeric PTS field. Confirm your Alirada PTS amount and Receipt / Reference number to add it directly to {leaderProfile?.displayName || currentLeaderCandidate?.displayName}&apos;s immutable funding ledger.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
                     <div className="sm:col-span-2">
                       <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
-                        Sent Amount (PTS)
+                        Paid Amount (PTS)
                       </label>
                       <input
                         type="number"
@@ -2132,7 +1996,7 @@ export function LevelGovernanceView({
                     </div>
                     <div className="sm:col-span-3">
                       <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
-                        Alirada Tx / Order ID
+                        Alirada Receipt / Ref #
                       </label>
                       <input
                         type="text"
@@ -2152,7 +2016,7 @@ export function LevelGovernanceView({
                         type="text"
                         value={receiptNoteInput}
                         onChange={(e) => setReceiptNoteInput(e.target.value)}
-                        placeholder="Optional reference..."
+                        placeholder="Optional memo..."
                         maxLength={240}
                         className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
                       />
@@ -2163,7 +2027,7 @@ export function LevelGovernanceView({
                         disabled={quickPayBusy}
                         className="flex-1 px-3 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
                       >
-                        {quickPayBusy ? 'Submitting...' : 'Submit for Receiver Confirmation'}
+                        {quickPayBusy ? 'Adding...' : 'Add to Funding Ledger'}
                       </button>
                       <button
                         type="button"
@@ -2742,271 +2606,26 @@ export function LevelGovernanceView({
               )}
             </div>
 
-            {/* Pending Payments — Strictly Receiver-Only Confirmation */}
-            {(pendingLevelFundings.length > 0 || (isElectedLeader && currentLeaderCandidate && leaderWinningVote)) && (
-              <div className="rounded-xl border border-amber-500/40 bg-white dark:bg-[#131720] p-5 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
-                      <Clock className="w-4 h-4" />
-                      <span>
-                        Pending Payments — Receiver Confirmation Queue ({pendingLevelFundings.length})
-                      </span>
-                    </div>
-                    <p className="text-xs text-stone-500 dark:text-stone-400">
-                      To prevent duplicate confirmations between Issuer and Receiver, pending transfers do NOT credit the treasury until confirmed exclusively by the receiving Leader.
-                    </p>
-                  </div>
-
-                  {isElectedLeader && currentUser && currentLeaderCandidate && leaderWinningVote && (
-                    <button
-                      type="button"
-                      onClick={() => setDirectReceiptOpen((o) => !o)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/50 text-[#9A740B] dark:text-[#D4AF37] hover:bg-[#D4AF37]/10 text-xs font-semibold cursor-pointer shrink-0 whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      {directReceiptOpen ? 'Close Direct Receipt Form' : 'Receiver: Confirm Direct Alirada Receipt'}
-                    </button>
-                  )}
-                </div>
-
-                {directReceiptOpen && isElectedLeader && currentUser && currentLeaderCandidate && leaderWinningVote && (
-                  <form
-                    onSubmit={handleReceiverDirectReceipt}
-                    className="rounded-xl border border-[#D4AF37]/40 bg-stone-50 dark:bg-[#0B0D12] p-4 space-y-3"
-                  >
-                    <div className="text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
-                      Receiver-Only Direct Receipt Confirmation (Deduplicated by Tx / Order ID)
-                    </div>
-                    <p className="text-xs text-stone-500 dark:text-stone-400">
-                      Use this only if a funder paid your Target Alirada UID directly and it is not already confirmed above. If the issuer already submitted the same Transaction/Order ID, confirming here upgrades that pending entry cleanly without duplicating it.
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                      <div className="sm:col-span-3">
-                        <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
-                          Select Citizen (Optional)
-                        </label>
-                        <select
-                          value={directReceiptFunderUid}
-                          onChange={(e) => {
-                            const uid = e.target.value;
-                            setDirectReceiptFunderUid(uid);
-                            const found = allUsers.find((u) => u.uid === uid);
-                            if (found?.aliradaUid) {
-                              setDirectReceiptFunderAliradaUid(found.aliradaUid);
-                            }
-                          }}
-                          className="w-full px-2.5 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
-                        >
-                          <option value="">Lookup citizen...</option>
-                          {allUsers
-                            .filter((u) => Boolean(u.aliradaUid?.trim()))
-                            .map((u) => (
-                              <option key={u.uid} value={u.uid}>
-                                {u.displayName} ({u.aliradaUid})
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                      <div className="sm:col-span-3">
-                        <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
-                          Funder Alirada UID
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={directReceiptFunderAliradaUid}
-                          onChange={(e) => setDirectReceiptFunderAliradaUid(e.target.value)}
-                          placeholder="e.g. UID-1234"
-                          maxLength={64}
-                          className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
-                        />
-                      </div>
-                      <div className="sm:col-span-3">
-                        <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
-                          Alirada Tx / Order ID
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={directReceiptTxId}
-                          onChange={(e) => setDirectReceiptTxId(e.target.value)}
-                          placeholder="e.g. TX-98412"
-                          maxLength={120}
-                          className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
-                        />
-                      </div>
-                      <div className="sm:col-span-3">
-                        <label className="block text-[11px] font-medium text-stone-600 dark:text-stone-400 mb-1">
-                          Received Amount (PTS)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={1000000}
-                          required
-                          value={directReceiptPts}
-                          onChange={(e) => setDirectReceiptPts(e.target.value)}
-                          className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
-                      <input
-                        type="text"
-                        value={directReceiptNote}
-                        onChange={(e) => setDirectReceiptNote(e.target.value)}
-                        placeholder="Optional confirmation note..."
-                        maxLength={240}
-                        className="flex-1 px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
-                      />
-                      <button
-                        type="submit"
-                        disabled={directReceiptBusy || writesDisabled}
-                        className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
-                      >
-                        {directReceiptBusy ? 'Confirming...' : 'Confirm Receipt as Receiver'}
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {pendingLevelFundings.length === 0 ? (
-                  <div className="text-xs text-stone-500 dark:text-stone-400">
-                    No pending transfers awaiting your confirmation right now.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-stone-200 dark:divide-stone-800">
-                    {pendingLevelFundings.map((entry) => {
-                      const funderProf = allUsers.find((u) => u.uid === entry.funderUid);
-                      const isReceiver = Boolean(currentUser && currentUser.uid === entry.leaderUid);
-                      const ptsVal = receiverConfirmPtsMap[entry.id] ?? String(entry.amountPts);
-                      const noteVal = receiverConfirmNoteMap[entry.id] ?? '';
-                      const isRowBusy = receiverConfirmBusyId === entry.id;
-                      const createdMs = timestampToMs(entry.createdAt);
-
-                      return (
-                        <div key={entry.id} className="py-3 space-y-2.5 text-xs">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div className="space-y-1 min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <UserBadge
-                                  uid={entry.funderUid}
-                                  displayName={funderProf?.displayName || entry.funderName}
-                                  photoURL={funderProf?.photoURL || entry.funderPhoto}
-                                  size="xs"
-                                />
-                                <span className="font-mono text-[11px] text-[#9A740B] dark:text-[#D4AF37] notranslate" translate="no">
-                                  Funder Alirada UID: {entry.funderAliradaUid}
-                                </span>
-                                <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                                  · Awaiting Receiver ({entry.leaderName})
-                                </span>
-                              </div>
-                              <div className="font-mono text-[11px] text-stone-400">
-                                Ref: {entry.orderNumber || entry.transactionId}
-                                {entry.serviceType ? ` · ${entry.serviceType}` : ''}
-                                {createdMs > 0 ? ` · ${new Date(createdMs).toLocaleDateString()}` : ''}
-                              </div>
-                              {entry.note && (
-                                <p className="text-stone-600 dark:text-stone-300">{entry.note}</p>
-                              )}
-                            </div>
-                            <div className="font-mono font-bold text-sm text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
-                              {entry.amountPts.toLocaleString()} PTS (Pending)
-                            </div>
-                          </div>
-
-                          {isReceiver ? (
-                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[11px] text-stone-500 dark:text-stone-400 whitespace-nowrap">
-                                  Verify PTS:
-                                </span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={1000000}
-                                  value={ptsVal}
-                                  onChange={(e) =>
-                                    setReceiverConfirmPtsMap((prev) => ({
-                                      ...prev,
-                                      [entry.id]: e.target.value,
-                                    }))
-                                  }
-                                  aria-label="Verified PTS amount"
-                                  className="w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
-                                />
-                              </div>
-                              <input
-                                type="text"
-                                value={noteVal}
-                                onChange={(e) =>
-                                  setReceiverConfirmNoteMap((prev) => ({
-                                    ...prev,
-                                    [entry.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder="Receiver verification note (optional)..."
-                                maxLength={240}
-                                className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
-                              />
-                              <button
-                                type="button"
-                                disabled={isRowBusy || writesDisabled}
-                                onClick={() => void handleReceiverConfirmPending(entry)}
-                                className="inline-flex items-center justify-center gap-1 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                {isRowBusy ? 'Confirming...' : 'Confirm Payment Receipt'}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isRowBusy || writesDisabled}
-                                onClick={() => void handleReceiverRejectPending(entry)}
-                                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg border border-red-500/40 text-red-700 dark:text-red-300 hover:bg-red-500/10 font-semibold text-xs whitespace-nowrap cursor-pointer disabled:opacity-50"
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                                Reject
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1.5 text-[11px] text-stone-500 dark:text-stone-400">
-                              <Lock className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <span>
-                                Only the Receiver ({entry.leaderName}) can confirm this payment into the verified treasury.
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Leader Treasury Ledger Grouped Under Leader Name & Funder Info */}
+            {/* Leader Treasury Ledger Grouped Under Leader Name & Funder Info (Immutable, Automatic) */}
             <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-cinzel text-base font-semibold text-stone-900 dark:text-stone-100">
-                    Leader Treasury &amp; Receiver-Confirmed Funders ({scopeName})
+                    Leader Treasury &amp; Funding Ledger ({scopeName})
                   </h3>
                   <p className="text-xs text-stone-500 dark:text-stone-400">
-                    All receiver-confirmed Alirada Quick-Pay contributions are grouped under the receiving Leader with each funder&apos;s civic profile, Universal ID, Alirada UID, and confirmation record.
+                    Every completed Alirada Quick-Pay contribution is added automatically under the Leader&apos;s name with the funder&apos;s civic info and official Alirada Receipt / Reference code. Entries are permanent and cannot be voided by anyone.
                   </p>
                 </div>
                 <span className="font-mono text-xs font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
-                  {totalTreasuryPts.toLocaleString()} PTS Confirmed · {completedLevelFundings.length}{' '}
+                  {totalTreasuryPts.toLocaleString()} PTS · {completedLevelFundings.length}{' '}
                   {completedLevelFundings.length === 1 ? 'Contribution' : 'Contributions'}
-                  {rejectedLevelFundings.length > 0 ? ` · ${rejectedLevelFundings.length} Rejected/Voided` : ''}
                 </span>
               </div>
 
               {treasuryGroups.length === 0 ? (
                 <div className="p-5 rounded-lg border border-dashed border-stone-200 dark:border-stone-800 text-center text-xs text-stone-500 dark:text-stone-400">
-                  No receiver-confirmed treasury contributions recorded for {scopeName} yet. Elect a Leader and fund their Treasury using Alirada Quick-Pay above.
+                  No treasury contributions recorded for {scopeName} yet. Elect a Leader and fund their Treasury using Alirada Quick-Pay above.
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -3031,7 +2650,7 @@ export function LevelGovernanceView({
                         </div>
                         <div className="text-right font-mono text-xs tabular-nums">
                           <div className="font-bold text-[#9A740B] dark:text-[#D4AF37]">
-                            {group.totalPts.toLocaleString()} PTS Confirmed
+                            {group.totalPts.toLocaleString()} PTS Total
                           </div>
                           <div className="text-stone-500 dark:text-stone-400">
                             {group.entries.length} {group.entries.length === 1 ? 'funder' : 'funders'}
@@ -3041,13 +2660,14 @@ export function LevelGovernanceView({
 
                       {group.entries.length === 0 ? (
                         <div className="text-xs text-stone-500 dark:text-stone-400">
-                          No receiver-confirmed funders logged under {group.leaderName} yet.
+                          No funders logged under {group.leaderName} yet.
                         </div>
                       ) : (
                         <div className="divide-y divide-stone-200 dark:divide-stone-800">
                           {group.entries.map((entry) => {
                             const funderProf = allUsers.find((u) => u.uid === entry.funderUid);
                             const createdMs = timestampToMs(entry.createdAt);
+                            const receiptCode = entry.orderNumber || entry.transactionId;
                             return (
                               <div
                                 key={entry.id}
@@ -3067,9 +2687,6 @@ export function LevelGovernanceView({
                                     <span className="font-mono text-[11px] text-[#9A740B] dark:text-[#D4AF37] notranslate" translate="no">
                                       Alirada UID: {entry.funderAliradaUid}
                                     </span>
-                                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                                      · Confirmed by Receiver
-                                    </span>
                                   </div>
                                   {entry.note && (
                                     <p className="text-stone-600 dark:text-stone-300">{entry.note}</p>
@@ -3079,27 +2696,20 @@ export function LevelGovernanceView({
                                       Client Info: {entry.clientInfoSummary}
                                     </p>
                                   )}
-                                  <div className="font-mono text-[11px] text-stone-400">
-                                    Ref: {entry.orderNumber || entry.transactionId}
+                                  <div className="font-mono text-[11px] text-stone-500 dark:text-stone-400">
+                                    Receipt / Ref:{' '}
+                                    <span className="font-semibold text-stone-800 dark:text-stone-200 select-all notranslate" translate="no">
+                                      {receiptCode}
+                                    </span>
+                                    {entry.transactionId && entry.transactionId !== receiptCode
+                                      ? ` · Tx: ${entry.transactionId}`
+                                      : ''}
                                     {entry.serviceType ? ` · ${entry.serviceType}` : ''}
-                                    {entry.confirmedByName ? ` · Confirmed by ${entry.confirmedByName}` : ''}
                                     {createdMs > 0 ? ` · ${new Date(createdMs).toLocaleDateString()}` : ''}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <div className="font-mono font-bold text-sm text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
-                                    {entry.amountPts.toLocaleString()} PTS
-                                  </div>
-                                  {isBootstrapOwner && (
-                                    <button
-                                      type="button"
-                                      disabled={receiverConfirmBusyId === entry.id}
-                                      onClick={() => void handleReceiverRejectPending(entry, true)}
-                                      className="px-2 py-1 rounded border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-[11px] font-medium cursor-pointer disabled:opacity-50"
-                                    >
-                                      Void Duplicate
-                                    </button>
-                                  )}
+                                <div className="font-mono font-bold text-sm text-[#9A740B] dark:text-[#D4AF37] tabular-nums shrink-0">
+                                  {entry.amountPts.toLocaleString()} PTS
                                 </div>
                               </div>
                             );

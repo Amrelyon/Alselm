@@ -252,14 +252,8 @@ export interface TreasuryFunding {
   serviceType?: string;
   clientInfoSummary?: string;
   note?: string;
-  status: 'PENDING' | 'COMPLETED' | 'REJECTED';
-  confirmedByUid?: string;
-  confirmedByName?: string;
-  confirmedAt?: unknown;
-  rejectedByUid?: string;
-  rejectionNote?: string;
+  status: 'COMPLETED';
   createdAt?: unknown;
-  updatedAt?: unknown;
 }
 
 export type LeaderCauseDepartment = DepartmentName | 'Force' | 'General';
@@ -353,9 +347,7 @@ export interface NotificationItem {
     | 'family_member_removed'
     | 'admin_moderation'
     | 'global_court_review'
-    | 'treasury_payment_pending'
-    | 'treasury_payment_confirmed'
-    | 'treasury_payment_rejected';
+    | 'treasury_payment_received';
   title: string;
   message: string;
   level: GovernanceLevel;

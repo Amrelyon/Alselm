@@ -1355,11 +1355,7 @@ export default function App() {
                               setRoute({ view: 'admin' });
                             } else if (n.type === 'family_member_removed') {
                               setRoute({ view: 'profile' });
-                            } else if (
-                              n.type === 'treasury_payment_pending' ||
-                              n.type === 'treasury_payment_confirmed' ||
-                              n.type === 'treasury_payment_rejected'
-                            ) {
+                            } else if (n.type === 'treasury_payment_received') {
                               const j = jurisdictions.find((item) => item.id === n.scopeId);
                               navigateToLevel(n.level, 'departments', n.scopeId, j?.name || 'Global Commons');
                             } else if (
