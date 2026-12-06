@@ -39,9 +39,9 @@ const LEVEL_ICONS: Record<GovernanceLevel, typeof Globe> = {
 const QUICK_START_STEPS = [
   {
     step: '01',
-    title: 'Sign In & Receive Your Universal ID',
+    title: 'Sign In & Add Your Alirada UID (Universal ID)',
     summary:
-      'Sign in with Google to receive your permanent Universal ID (ALS-XXXX-XXXX). It uniquely identifies your votes, proposals, entities, and leadership candidacies across the entire platform.',
+      'Sign in with Google and add your Alirada UID number in Profile & Belongings. Your Alirada UID serves as your Universal ID across votes, proposals, payments, and treasury records.',
     ctaLabel: 'Open Profile & ID',
     action: 'profile' as const,
   },
@@ -304,10 +304,10 @@ export function PlatformGuideView({
         <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-2.5">
           <div className="inline-flex items-center gap-2 text-sm font-cinzel font-semibold text-[#9A740B] dark:text-[#D4AF37]">
             <Vote className="w-4 h-4" />
-            <span>Elections, Alirada UID &amp; Platform Funding</span>
+            <span>Alirada Funding, Command Hierarchy &amp; Good Advice Book</span>
           </div>
           <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
-            Every citizen must add their Alirada UID number in Profile &amp; Belongings to pay or get paid on platform services. Running as a Level Leader requires a {aliradaPoints} pts Alirada C2P contribution. General Leader funding lives in each level&apos;s Departments tab using Alirada Quick-Pay (Leader UID &amp; Funder UID with no pre-order). Every completed payment is automatically added to the Leader&apos;s funding ledger with its Alirada Receipt / Reference code (no manual confirmation needed, and entries cannot be voided). Elected Leaders can also configure accepted services, Target UID triggers, and percentage allocations across causes including Force Funding so everyone sees exact funded amounts. Voters can switch their choice at any time, and existing Family groups require acceptance from most active members.
+            Every citizen adds their Alirada UID in Profile &amp; Belongings as their Universal ID to pay or get paid. When someone funds an Elected Leader in Departments, the Leader gets notified and confirms the payment through Alirada Payment before it counts in the treasury ledger. Groups feature Higher-Level Court Commands and Group Leader Commands—members can escalate reports to Higher-Level Courts and always vote Approve/Reject on every command. Non-members can view groups read-only and submit Advice (majority-approved advice enters each group&apos;s Good Advice Book), while blocked users or blocked Countries, Cities, Districts, Families, or Entities can only contact Admin (who can mute abuse).
           </p>
         </div>
       </section>

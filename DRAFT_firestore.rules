@@ -140,6 +140,32 @@ service cloud.firestore {
         || get(/databases/$(database)/documents/blockedGroups/$(groupId)).data.blocked == false;
     }
 
+    function isBlockedGroupDoc(gid) {
+      return gid is string && gid != ''
+        && exists(/databases/$(database)/documents/blockedGroups/$(gid))
+        && get(/databases/$(database)/documents/blockedGroups/$(gid)).data.blocked == true;
+    }
+
+    function isHomeUnitNotBlocked() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || (
+          (!('countryId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            || !isBlockedGroupDoc(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.countryId))
+          && (!('cityId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            || !isBlockedGroupDoc(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.cityId))
+          && (!('districtId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            || !isBlockedGroupDoc(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.districtId))
+          && (!('familyId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            || !isBlockedGroupDoc(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.familyId))
+        );
+    }
+
+    function isContactNotMuted() {
+      return !exists(/databases/$(database)/documents/userModeration/$(request.auth.uid))
+        || !('contactMuted' in get(/databases/$(database)/documents/userModeration/$(request.auth.uid)).data)
+        || get(/databases/$(database)/documents/userModeration/$(request.auth.uid)).data.contactMuted == false;
+    }
+
     function expectedCandidacyAmount() {
       return exists(/databases/$(database)/documents/platformSettings/alirada)
         ? get(/databases/$(database)/documents/platformSettings/alirada).data.pointsAmount
@@ -157,7 +183,7 @@ service cloud.firestore {
           'aliradaUid', 'lastActiveMs', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && isValidId(data.uid)
-        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() >= 6 && data.universalId.size() <= 32 && data.universalId.matches('^ALS-[A-Z0-9\\-]+$')))
+        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() <= 64 && data.universalId.matches('^[a-zA-Z0-9_\\-]*$')))
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 500))
@@ -320,6 +346,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'kind', 'level', 'scopeId', 'scopeName', 'department', 'entityId',
+          'commandType', 'reportTarget',
           'title', 'summary', 'steps', 'ballotOptions', 'taggedUserIds',
           'taggedUsersSummary', 'status', 'authorUid', 'authorName',
           'authorPhoto', 'editCount', 'lastEditedAt', 'lastHistoryId', 'createdAt', 'updatedAt'
@@ -327,13 +354,16 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.kind in [
           'majority_law', 'sovereign_law', 'court_case', 'command', 'report',
-          'force_command', 'force_report', 'department_discussion', 'entity_discussion'
+          'force_command', 'force_report', 'department_discussion', 'entity_discussion',
+          'group_advice'
         ]
         && isValidLevel(data.level)
         && data.scopeId is string && data.scopeId.size() >= 1 && data.scopeId.size() <= 128
         && data.scopeName is string && data.scopeName.size() >= 1 && data.scopeName.size() <= 120
         && (!('department' in data) || (data.department is string && data.department.size() <= 40))
         && (!('entityId' in data) || (data.entityId is string && data.entityId.size() <= 128))
+        && (!('commandType' in data) || data.commandType in ['higher_court', 'group_leader'])
+        && (!('reportTarget' in data) || data.reportTarget in ['leader', 'higher_court'])
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
         && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 3000
         && data.steps is list && data.steps.size() <= 15
@@ -474,7 +504,8 @@ service cloud.firestore {
           'court_tag', 'command_tag', 'report_tag', 'entity_invite', 'reply',
           'family_join_request', 'family_join_approved', 'family_removal_vote',
           'family_member_removed', 'admin_moderation', 'global_court_review',
-          'treasury_payment_received'
+          'treasury_payment_received', 'treasury_payment_pending',
+          'treasury_payment_confirmed', 'advice_submitted', 'admin_contact_reply'
         ]
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
@@ -502,7 +533,7 @@ service cloud.firestore {
         && isValidId(data.applicantUid)
         && data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 120
         && (!('applicantPhoto' in data) || (data.applicantPhoto is string && data.applicantPhoto.size() <= 1000))
-        && (!('applicantUniversalId' in data) || (data.applicantUniversalId is string && data.applicantUniversalId.size() <= 32))
+        && (!('applicantUniversalId' in data) || (data.applicantUniversalId is string && data.applicantUniversalId.size() <= 64))
         && data.approvals is list && data.approvals.size() <= 100
         && (data.approvals.size() == 0 || data.approvals[0] is string)
         && data.rejections is list && data.rejections.size() <= 100
@@ -531,7 +562,7 @@ service cloud.firestore {
         && isValidId(data.targetUid)
         && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 120
         && (!('targetPhoto' in data) || (data.targetPhoto is string && data.targetPhoto.size() <= 1000))
-        && (!('targetUniversalId' in data) || (data.targetUniversalId is string && data.targetUniversalId.size() <= 32))
+        && (!('targetUniversalId' in data) || (data.targetUniversalId is string && data.targetUniversalId.size() <= 64))
         && isValidId(data.initiatedByUid)
         && data.initiatedByName is string && data.initiatedByName.size() >= 1 && data.initiatedByName.size() <= 120
         && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
@@ -579,8 +610,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'displayName', 'status', 'frozenUntilMs',
-          'freezeDurationLabel', 'reason', 'updatedBy', 'updatedByName',
-          'createdAt', 'updatedAt'
+          'freezeDurationLabel', 'reason', 'contactMuted', 'mutedBy', 'mutedByName',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -588,6 +619,9 @@ service cloud.firestore {
         && data.frozenUntilMs is number && data.frozenUntilMs >= 0
         && (!('freezeDurationLabel' in data) || (data.freezeDurationLabel is string && data.freezeDurationLabel.size() <= 80))
         && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && (!('contactMuted' in data) || data.contactMuted is bool)
+        && (!('mutedBy' in data) || (data.mutedBy is string && data.mutedBy.size() <= 128))
+        && (!('mutedByName' in data) || (data.mutedByName is string && data.mutedByName.size() <= 120))
         && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
         && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
         && data.createdAt is timestamp
@@ -645,7 +679,9 @@ service cloud.firestore {
           'leaderPhoto', 'leaderAliradaUid', 'funderUid', 'funderName',
           'funderPhoto', 'funderUniversalId', 'funderAliradaUid', 'amountPts',
           'currency', 'widgetCode', 'transactionId', 'orderNumber', 'triggerSource',
-          'serviceType', 'clientInfoSummary', 'note', 'status', 'createdAt'
+          'serviceType', 'aliradaStatus', 'aliradaConfirmRef', 'confirmedByUid',
+          'confirmedByName', 'confirmedAt', 'updatedAt', 'clientInfoSummary',
+          'note', 'status', 'createdAt'
         ])
         && isValidId(data.id)
         && isValidLevel(data.level)
@@ -655,10 +691,10 @@ service cloud.firestore {
         && data.leaderName is string && data.leaderName.size() >= 1 && data.leaderName.size() <= 120
         && (!('leaderPhoto' in data) || (data.leaderPhoto is string && data.leaderPhoto.size() <= 1000))
         && (!('leaderAliradaUid' in data) || (data.leaderAliradaUid is string && data.leaderAliradaUid.size() <= 64))
-        && data.funderUid == request.auth.uid && isValidId(data.funderUid)
+        && isValidId(data.funderUid)
         && data.funderName is string && data.funderName.size() >= 1 && data.funderName.size() <= 120
         && (!('funderPhoto' in data) || (data.funderPhoto is string && data.funderPhoto.size() <= 1000))
-        && (!('funderUniversalId' in data) || (data.funderUniversalId is string && data.funderUniversalId.size() <= 32))
+        && (!('funderUniversalId' in data) || (data.funderUniversalId is string && data.funderUniversalId.size() <= 64))
         && data.funderAliradaUid is string && data.funderAliradaUid.size() >= 1 && data.funderAliradaUid.size() <= 64
         && data.amountPts is number && data.amountPts >= 1 && data.amountPts <= 1000000
         && data.currency == 'PTS'
@@ -667,9 +703,15 @@ service cloud.firestore {
         && (!('orderNumber' in data) || (data.orderNumber is string && data.orderNumber.size() <= 128))
         && (!('triggerSource' in data) || (data.triggerSource is string && data.triggerSource.size() <= 40))
         && (!('serviceType' in data) || (data.serviceType is string && data.serviceType.size() <= 64))
+        && (!('aliradaStatus' in data) || (data.aliradaStatus is string && data.aliradaStatus.size() <= 64))
+        && (!('aliradaConfirmRef' in data) || (data.aliradaConfirmRef is string && data.aliradaConfirmRef.size() <= 128))
+        && (!('confirmedByUid' in data) || (data.confirmedByUid is string && data.confirmedByUid.size() <= 128))
+        && (!('confirmedByName' in data) || (data.confirmedByName is string && data.confirmedByName.size() <= 120))
+        && (!('confirmedAt' in data) || data.confirmedAt is timestamp)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp)
         && (!('clientInfoSummary' in data) || (data.clientInfoSummary is string && data.clientInfoSummary.size() <= 500))
         && (!('note' in data) || (data.note is string && data.note.size() <= 300))
-        && data.status == 'COMPLETED'
+        && data.status in ['PENDING', 'COMPLETED']
         && data.createdAt is timestamp;
     }
 
@@ -726,7 +768,7 @@ service cloud.firestore {
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
-        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() <= 32))
+        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() <= 64))
         && isValidId(data.delegatedBy)
         && data.delegatedByName is string && data.delegatedByName.size() >= 1 && data.delegatedByName.size() <= 120
         && data.tasks is list && data.tasks.size() >= 1 && data.tasks.size() <= 4
@@ -749,7 +791,7 @@ service cloud.firestore {
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
-        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() <= 32))
+        && (!('universalId' in data) || (data.universalId is string && data.universalId.size() <= 64))
         && (!('candidateId' in data) || (data.candidateId is string && data.candidateId.size() <= 260))
         && data.globalCourtStatus in ['pending', 'approved', 'rejected']
         && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
@@ -779,6 +821,36 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAdminContactMessage(data) {
+      return data.keys().hasAll([
+          'id', 'senderUid', 'senderName', 'lockoutSource', 'lockoutScopeName',
+          'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'senderUid', 'senderName', 'senderPhoto', 'senderAliradaUid',
+          'lockoutSource', 'lockoutScopeId', 'lockoutScopeName', 'blockReason',
+          'message', 'adminReply', 'repliedByUid', 'repliedByName',
+          'repliedAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.senderUid)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && (!('senderPhoto' in data) || (data.senderPhoto is string && data.senderPhoto.size() <= 1000))
+        && (!('senderAliradaUid' in data) || (data.senderAliradaUid is string && data.senderAliradaUid.size() <= 64))
+        && data.lockoutSource in ['user', 'group', 'country', 'city', 'district', 'family']
+        && (!('lockoutScopeId' in data) || (data.lockoutScopeId is string && data.lockoutScopeId.size() <= 128))
+        && data.lockoutScopeName is string && data.lockoutScopeName.size() >= 1 && data.lockoutScopeName.size() <= 140
+        && (!('blockReason' in data) || (data.blockReason is string && data.blockReason.size() <= 500))
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1500
+        && (!('adminReply' in data) || (data.adminReply is string && data.adminReply.size() <= 1500))
+        && (!('repliedByUid' in data) || (data.repliedByUid is string && data.repliedByUid.size() <= 128))
+        && (!('repliedByName' in data) || (data.repliedByName is string && data.repliedByName.size() <= 120))
+        && (!('repliedAt' in data) || data.repliedAt is timestamp)
+        && data.status in ['open', 'replied']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Public Citizen Profiles (PII-free)
@@ -787,28 +859,26 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create: if isValidId(userId) && isVerified() && isOwner(userId)
         && isValidUserProfile(incoming())
-        && 'universalId' in incoming()
         && incoming().uid == userId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isVerified()
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
-        && (!('universalId' in existing()) || ('universalId' in incoming() && incoming().universalId == existing().universalId))
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Owner or Admin updating profile / activity / approved Family join
+          // Tier 1: Owner or Admin updating profile / Alirada UID / activity / approved Family join
           ((isOwner(userId) || isAdmin())
             && (
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'displayName', 'photoURL', 'bio',
                 'countryId', 'countryName', 'cityId', 'cityName',
                 'districtId', 'districtName', 'familyId', 'familyName',
-                'aliradaUid', 'lastActiveMs', 'updatedAt'
+                'aliradaUid', 'universalId', 'lastActiveMs', 'updatedAt'
               ]) ||
-              incoming().diff(existing()).affectedKeys().hasOnly(['aliradaUid', 'lastActiveMs', 'updatedAt']) ||
-              (!('universalId' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['universalId', 'updatedAt'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['aliradaUid', 'universalId', 'lastActiveMs', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['universalId', 'lastActiveMs', 'updatedAt']) ||
               incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveMs', 'updatedAt'])
             )
             && (
@@ -1009,6 +1079,7 @@ service cloud.firestore {
       allow get: if isValidId(entityId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
       allow create: if isValidId(entityId) && isVerified() && isNotBlockedOrFrozen()
+        && (isAdmin() || isHomeUnitNotBlocked())
         && isGroupNotBlocked(incoming().scopeId)
         && isValidEntity(incoming())
         && incoming().id == entityId
@@ -1077,6 +1148,7 @@ service cloud.firestore {
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
       allow create: if isValidId(candidateId) && isVerified() && isNotBlockedOrFrozen()
         && isValidCandidate(incoming())
+        && (isAdmin() || isHomeUnitNotBlocked())
         && isGroupNotBlocked(incoming().scopeId)
         && incoming().id == candidateId
         && incoming().uid == request.auth.uid
@@ -1111,6 +1183,7 @@ service cloud.firestore {
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
       allow create: if isValidId(voteId) && isVerified() && isNotBlockedOrFrozen()
         && isValidVote(incoming())
+        && (isAdmin() || isHomeUnitNotBlocked())
         && isGroupNotBlocked(incoming().scopeId)
         && incoming().id == voteId
         && voteId == incoming().targetKey + '_' + request.auth.uid
@@ -1118,6 +1191,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isValidId(voteId) && isVerified() && isNotBlockedOrFrozen()
         && (existing().uid == request.auth.uid || isAdmin())
+        && (isAdmin() || isHomeUnitNotBlocked())
         && isValidVote(incoming())
         && isGroupNotBlocked(existing().scopeId)
         && incoming().id == existing().id
@@ -1135,6 +1209,7 @@ service cloud.firestore {
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
       allow create: if isValidId(proposalId) && isVerified() && isNotBlockedOrFrozen()
         && isValidProposal(incoming())
+        && (isAdmin() || isHomeUnitNotBlocked())
         && isGroupNotBlocked(incoming().scopeId)
         && (!('entityId' in incoming()) || isGroupNotBlocked(incoming().entityId))
         && incoming().id == proposalId
@@ -1353,7 +1428,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'status', 'frozenUntilMs', 'freezeDurationLabel',
-          'reason', 'updatedBy', 'updatedByName', 'updatedAt'
+          'reason', 'contactMuted', 'mutedBy', 'mutedByName',
+          'updatedBy', 'updatedByName', 'updatedAt'
         ]);
     }
 
@@ -1401,16 +1477,43 @@ service cloud.firestore {
         ]);
     }
 
-    // Leader Treasury Fundings (Automatic Immutable Public Ledger via Alirada Quick-Pay)
+    // Leader Treasury Fundings (Two-Step: Pending notification on send, Completed after Elected Leader Alirada confirmation)
     match /treasuryFundings/{fundingId} {
       allow get: if isValidId(fundingId);
       allow list: if resource.data.level in ['global', 'national', 'city', 'district', 'family'];
       allow create: if isValidId(fundingId) && isVerified() && isNotBlockedOrFrozen()
+        && (isAdmin() || isHomeUnitNotBlocked())
         && isGroupNotBlocked(incoming().scopeId)
         && isValidTreasuryFunding(incoming())
+        && incoming().funderUid == request.auth.uid
+        && incoming().status == 'PENDING'
         && incoming().id == fundingId
         && incoming().createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if isValidId(fundingId) && isVerified() && isNotBlockedOrFrozen()
+        && isGroupNotBlocked(existing().scopeId)
+        && isValidTreasuryFunding(incoming())
+        && (existing().leaderUid == request.auth.uid || isAdmin())
+        && existing().status == 'PENDING'
+        && incoming().status == 'COMPLETED'
+        && incoming().id == existing().id
+        && incoming().level == existing().level
+        && incoming().scopeId == existing().scopeId
+        && incoming().leaderUid == existing().leaderUid
+        && incoming().funderUid == existing().funderUid
+        && incoming().funderAliradaUid == existing().funderAliradaUid
+        && incoming().amountPts == existing().amountPts
+        && incoming().currency == existing().currency
+        && incoming().widgetCode == existing().widgetCode
+        && incoming().transactionId == existing().transactionId
+        && incoming().createdAt == existing().createdAt
+        && 'confirmedByUid' in incoming() && incoming().confirmedByUid == request.auth.uid
+        && 'confirmedAt' in incoming() && incoming().confirmedAt == request.time
+        && 'updatedAt' in incoming() && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'confirmedByUid', 'confirmedByName',
+          'aliradaConfirmRef', 'aliradaStatus', 'confirmedAt', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
 
     // Leader-Only Treasury Widget Trigger & Public Cause Percentage Allocations
@@ -1533,6 +1636,44 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
+    }
+
+    // Blocked Citizens & Blocked Group Contact Messages to Admin (Blocked users allowed only when not muted)
+    match /adminMessages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn()
+        && (existing().senderUid == request.auth.uid
+          || isGlobalCourtMember()
+          || isApprovedAdminLead()
+          || isApprovedDelegate('moderate_users'));
+      allow list: if isSignedIn()
+        && (resource.data.senderUid == request.auth.uid
+          || (resource.data.status in ['open', 'replied']
+            && (isGlobalCourtMember()
+              || isApprovedAdminLead()
+              || isApprovedDelegate('moderate_users'))));
+      allow create: if isValidId(messageId) && isVerified()
+        && isContactNotMuted()
+        && isValidAdminContactMessage(incoming())
+        && incoming().id == messageId
+        && incoming().senderUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(messageId) && isVerified()
+        && (isGlobalCourtMember() || isApprovedAdminLead() || isApprovedDelegate('moderate_users'))
+        && isValidAdminContactMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().senderUid == existing().senderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().status == 'replied'
+        && 'repliedByUid' in incoming() && incoming().repliedByUid == request.auth.uid
+        && 'repliedAt' in incoming() && incoming().repliedAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'adminReply', 'repliedByUid', 'repliedByName',
+          'repliedAt', 'status', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

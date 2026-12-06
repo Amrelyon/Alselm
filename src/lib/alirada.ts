@@ -24,6 +24,7 @@ export interface AliradaQuickPayPayload {
   id?: string | number;
   order_id?: string | number;
   order_number?: string;
+  receipt_number?: string;
   reference?: string;
   points_amount?: number | string;
   amount?: number | string;
@@ -32,7 +33,10 @@ export interface AliradaQuickPayPayload {
   target_uid?: string;
   recipient_uid?: string;
   widget_code?: string;
+  service?: string;
+  service_type?: string;
   status?: string;
+  detail?: string;
   [key: string]: unknown;
 }
 
@@ -54,12 +58,16 @@ export interface AliradaQuickPayOpenOptions {
 
 export interface AliradaWidgetTriggerPayload {
   tx_id?: string | number;
+  receipt_number?: string;
+  service?: string;
   service_type?: string;
   client_uid?: string;
   target_uid?: string;
   points?: number | string;
   points_amount?: number | string;
   amount?: number | string;
+  status?: string;
+  detail?: string;
   trigger_mode?: string;
   redirect_url?: string;
   client_info?: Record<string, unknown> | string;
@@ -262,10 +270,12 @@ export interface QuickPayCompletionResult {
   payerUid?: string;
   targetUid?: string;
   serviceType?: string;
+  aliradaStatus?: string;
+  aliradaDetail?: string;
   clientInfoSummary?: string;
   redirectUrl?: string;
   triggerMode?: string;
-  triggerSource: 'ALIRADA_WIDGET_TRIGGER' | 'onSuccess' | 'onTrigger' | 'promise';
+  triggerSource: 'ALIRADA_WIDGET_TRIGGER' | 'ALIRADA_WIDGET_TX_RECORDED' | 'onSuccess' | 'onTrigger' | 'promise';
   widgetCode: string;
   rawPayload: AliradaQuickPayPayload;
 }
@@ -359,9 +369,22 @@ export function extractQuickPayFields(
   const targetUid =
     typeof rawTarget === 'string' && rawTarget.trim() ? rawTarget.trim() : fallbackTargetUid;
 
+  const rawService = data.service ?? data.service_type ?? nestedTx?.service;
   const serviceType =
-    typeof data.service_type === 'string' && data.service_type.trim()
-      ? data.service_type.trim().slice(0, 64)
+    typeof rawService === 'string' && rawService.trim()
+      ? rawService.trim().slice(0, 64)
+      : undefined;
+
+  const rawStatus = data.status ?? nestedTx?.status ?? nestedReceipt?.status;
+  const aliradaStatus =
+    typeof rawStatus === 'string' && rawStatus.trim()
+      ? rawStatus.trim().slice(0, 64)
+      : undefined;
+
+  const rawDetail = data.detail ?? nestedTx?.detail;
+  const aliradaDetail =
+    typeof rawDetail === 'string' && rawDetail.trim()
+      ? rawDetail.trim().slice(0, 200)
       : undefined;
 
   const triggerMode =
@@ -385,6 +408,8 @@ export function extractQuickPayFields(
     payerUid,
     targetUid,
     serviceType,
+    aliradaStatus,
+    aliradaDetail,
     clientInfoSummary,
     redirectUrl,
     triggerMode,
@@ -479,7 +504,14 @@ export async function openAliradaQuickPayWidget(
 
     const handleTriggerMessage = (event: MessageEvent) => {
       if (!event.data) return;
-      if (event.data.type === 'ALIRADA_WIDGET_TRIGGER') {
+      if (event.data.type === 'ALIRADA_WIDGET_TX_RECORDED') {
+        const p = (
+          event.data.payload && typeof event.data.payload === 'object'
+            ? event.data.payload
+            : event.data
+        ) as AliradaWidgetTriggerPayload;
+        scheduleCompletion(p, 'ALIRADA_WIDGET_TX_RECORDED', false);
+      } else if (event.data.type === 'ALIRADA_WIDGET_TRIGGER') {
         const p = (
           event.data.payload && typeof event.data.payload === 'object'
             ? event.data.payload

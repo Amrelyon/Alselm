@@ -1,9 +1,14 @@
 import { useState } from 'react';
 import { Compass, Plus, Send, Trash2, Users } from 'lucide-react';
-import { createProposal, getMembersForLevel } from '../lib/governanceService';
+import {
+  createProposal,
+  getMembersForLevel,
+  isMemberOfGovernanceGroup,
+} from '../lib/governanceService';
 import {
   BallotOption,
   CivicEntity,
+  CommandType,
   DEPARTMENTS,
   DepartmentName,
   EntityMembership,
@@ -14,6 +19,7 @@ import {
   LEVEL_SPECS,
   Proposal,
   ProposalKind,
+  ReportTarget,
   UserProfile,
 } from '../types/governance';
 import { StepGuideBuilder } from './StepGuide';
@@ -94,6 +100,12 @@ const PARTICIPATION_CHOICES: Array<{
     actionName: 'Propose Entity Policy Ballot',
     description: 'Approved & invited entity members collaborate with step-by-step guides and ballot options.',
   },
+  {
+    kind: 'group_advice',
+    label: 'Advise Any Other Group (Good Advice Book)',
+    actionName: 'Give Advice to Group',
+    description: 'Anybody can advise another jurisdiction or entity. Target group members vote on your advice; majority-agreed advice enters their Good Advice Book.',
+  },
 ];
 
 export function ParticipationDirector({
@@ -116,6 +128,9 @@ export function ParticipationDirector({
   const [scopeId, setScopeId] = useState<string>(initialScopeId || 'global');
   const [department, setDepartment] = useState<DepartmentName>('Govern');
   const [entityId, setEntityId] = useState<string>(initialEntityId || '');
+  const [commandType, setCommandType] = useState<CommandType>('group_leader');
+  const [reportTarget, setReportTarget] = useState<ReportTarget>('leader');
+  const [adviceEntityId, setAdviceEntityId] = useState<string>('');
 
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
@@ -188,11 +203,31 @@ export function ParticipationDirector({
     setNewOptionText('');
   };
 
+  const targetAdviceEntity =
+    kind === 'group_advice' && adviceEntityId
+      ? entitiesForScope.find((e) => e.id === adviceEntityId)
+      : undefined;
+
+  const isHigherCourtCmd =
+    (kind === 'command' || kind === 'force_command') && commandType === 'higher_court';
+
+  const isMemberOfTarget = isMemberOfGovernanceGroup({
+    user: currentUser,
+    level,
+    scopeId: resolvedScope.id,
+    entity: kind === 'entity_discussion' ? resolvedEntity : undefined,
+    entityMembers,
+  });
+
+  const nonMemberWriteBlocked =
+    kind !== 'group_advice' && !isHigherCourtCmd && !isMemberOfTarget;
+
   const selectedTargetBlocked = Boolean(
     blockedGroupIds?.has(resolvedScope.id) ||
-      (kind === 'entity_discussion' && resolvedEntity && blockedGroupIds?.has(resolvedEntity.id))
+      (kind === 'entity_discussion' && resolvedEntity && blockedGroupIds?.has(resolvedEntity.id)) ||
+      (targetAdviceEntity && blockedGroupIds?.has(targetAdviceEntity.id))
   );
-  const writesDisabled = isUserRestricted || selectedTargetBlocked;
+  const writesDisabled = isUserRestricted || selectedTargetBlocked || nonMemberWriteBlocked;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -205,9 +240,19 @@ export function ParticipationDirector({
         kind,
         level,
         scopeId: resolvedScope.id,
-        scopeName: resolvedScope.name,
-        department: kind === 'department_discussion' ? department : resolvedEntity?.department,
-        entityId: kind === 'entity_discussion' ? resolvedEntity?.id : undefined,
+        scopeName: targetAdviceEntity ? targetAdviceEntity.name : resolvedScope.name,
+        department:
+          kind === 'department_discussion'
+            ? department
+            : targetAdviceEntity?.department || resolvedEntity?.department,
+        entityId:
+          kind === 'entity_discussion'
+            ? resolvedEntity?.id
+            : targetAdviceEntity?.id,
+        commandType:
+          kind === 'command' || kind === 'force_command' ? commandType : undefined,
+        reportTarget:
+          kind === 'report' || kind === 'force_report' ? reportTarget : undefined,
         title,
         summary,
         steps,
@@ -220,7 +265,7 @@ export function ParticipationDirector({
       setSteps([{ title: 'Overview & Rationale', text: '' }]);
       setBallotOptions([]);
       setTaggedUids([]);
-      setFeedback(`Published "${created.title}" to ${LEVEL_SPECS[level].label}. Tagged members have been notified.`);
+      setFeedback(`Published "${created.title}" to ${created.scopeName}.`);
       if (onSubmitted) onSubmitted(created);
     } finally {
       setSubmitting(false);
@@ -371,7 +416,64 @@ export function ParticipationDirector({
                 </select>
               </div>
             )}
+
+            {kind === 'group_advice' && (
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Optional Specific Entity in Jurisdiction
+                </label>
+                <select
+                  value={adviceEntityId}
+                  onChange={(e) => setAdviceEntityId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                >
+                  <option value="">Jurisdiction as a Whole ({resolvedScope.name})</option>
+                  {entitiesForScope.map((ent) => (
+                    <option key={ent.id} value={ent.id}>
+                      Entity: {ent.name} ({ent.department})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {(kind === 'command' || kind === 'force_command') && (
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Command Type
+                </label>
+                <select
+                  value={commandType}
+                  onChange={(e) => setCommandType(e.target.value as CommandType)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                >
+                  <option value="group_leader">Elected Group Leader Command</option>
+                  <option value="higher_court">Higher-Level Court Command (e.g. Global/National Court → Lower Level)</option>
+                </select>
+              </div>
+            )}
+
+            {(kind === 'report' || kind === 'force_report') && (
+              <div>
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1">
+                  Report Escalation Target
+                </label>
+                <select
+                  value={reportTarget}
+                  onChange={(e) => setReportTarget(e.target.value as ReportTarget)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                >
+                  <option value="leader">Report to Elected Group Leader</option>
+                  <option value="higher_court">Escalate to Higher-Level Group Court</option>
+                </select>
+              </div>
+            )}
           </div>
+          {nonMemberWriteBlocked && (
+            <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300">
+              You are not a member of {resolvedScope.name}. You can view other groups&apos; discussions and commands, or switch to &ldquo;Give Advice to Group&rdquo; to advise them—only members can enter their group&apos;s discussions or post motions.
+            </div>
+          )}
         </div>
 
         {/* Step 3: Content, Level-Scoped Tagging, Ballot & Step-by-Step Guide */}

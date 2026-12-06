@@ -11,7 +11,12 @@ export type ProposalKind =
   | 'force_command'
   | 'force_report'
   | 'department_discussion'
-  | 'entity_discussion';
+  | 'entity_discussion'
+  | 'group_advice';
+
+export type CommandType = 'higher_court' | 'group_leader';
+
+export type ReportTarget = 'leader' | 'higher_court';
 
 export type LevelSubTab =
   | 'overview'
@@ -22,6 +27,7 @@ export type LevelSubTab =
   | 'force'
   | 'leader'
   | 'departments'
+  | 'advice'
   | 'entities'
   | 'members';
 
@@ -162,6 +168,8 @@ export interface Proposal {
   scopeName: string;
   department?: DepartmentName;
   entityId?: string;
+  commandType?: CommandType;
+  reportTarget?: ReportTarget;
   title: string;
   summary: string;
   steps: GuideStep[];
@@ -229,6 +237,8 @@ export interface ForceMember {
   updatedAt?: unknown;
 }
 
+export type TreasuryFundingStatus = 'PENDING' | 'COMPLETED';
+
 export interface TreasuryFunding {
   id: string;
   level: GovernanceLevel;
@@ -250,10 +260,16 @@ export interface TreasuryFunding {
   orderNumber?: string;
   triggerSource?: string;
   serviceType?: string;
+  aliradaStatus?: string;
+  aliradaConfirmRef?: string;
   clientInfoSummary?: string;
   note?: string;
-  status: 'COMPLETED';
+  status: TreasuryFundingStatus;
+  confirmedByUid?: string;
+  confirmedByName?: string;
+  confirmedAt?: unknown;
   createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export type LeaderCauseDepartment = DepartmentName | 'Force' | 'General';
@@ -347,7 +363,11 @@ export interface NotificationItem {
     | 'family_member_removed'
     | 'admin_moderation'
     | 'global_court_review'
-    | 'treasury_payment_received';
+    | 'treasury_payment_received'
+    | 'treasury_payment_pending'
+    | 'treasury_payment_confirmed'
+    | 'advice_submitted'
+    | 'admin_contact_reply';
   title: string;
   message: string;
   level: GovernanceLevel;
@@ -391,8 +411,31 @@ export interface UserModerationRecord {
   frozenUntilMs: number;
   freezeDurationLabel?: string;
   reason?: string;
+  contactMuted?: boolean;
+  mutedBy?: string;
+  mutedByName?: string;
   updatedBy: string;
   updatedByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AdminContactMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderPhoto?: string;
+  senderAliradaUid?: string;
+  lockoutSource: 'user' | 'group' | 'country' | 'city' | 'district' | 'family';
+  lockoutScopeId?: string;
+  lockoutScopeName: string;
+  blockReason?: string;
+  message: string;
+  adminReply?: string;
+  repliedByUid?: string;
+  repliedByName?: string;
+  repliedAt?: unknown;
+  status: 'open' | 'replied';
   createdAt?: unknown;
   updatedAt?: unknown;
 }

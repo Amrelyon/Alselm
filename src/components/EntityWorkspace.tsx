@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import {
   ArrowLeft,
+  BookOpen,
   Check,
   Crown,
   History,
+  Lightbulb,
   MapPin,
   Pencil,
   Plus,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   castChangeableVote,
+  computeMajorityTally,
   createProposal,
   editCandidateWithHistory,
   editEntityWithHistory,
@@ -80,6 +83,9 @@ export function EntityWorkspace({
   const [taggedUids, setTaggedUids] = useState<string[]>([]);
   const [manifesto, setManifesto] = useState('');
   const [candSteps, setCandSteps] = useState<GuideStep[]>([{ title: 'Entity Leadership Plan', text: '' }]);
+  const [adviceTitle, setAdviceTitle] = useState('');
+  const [adviceSummary, setAdviceSummary] = useState('');
+  const [adviceFeedback, setAdviceFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Entity edit state
@@ -155,10 +161,18 @@ export function EntityWorkspace({
     (u) => !membersOfThisEntity.some((m) => m.uid === u.uid)
   );
 
-  // Entity discussions
+  // Entity discussions & advice
   const discussions = proposals.filter(
     (p) => p.kind === 'entity_discussion' && p.entityId === entity.id
   );
+  const entityAdvice = proposals.filter(
+    (p) => p.kind === 'group_advice' && p.entityId === entity.id
+  );
+  const goodAdviceBookEntries = entityAdvice.filter((p) => {
+    const pVotes = votes.filter((v) => v.targetKey === p.id);
+    const t = computeMajorityTally(pVotes);
+    return t.approve > t.reject && t.approve >= 1;
+  });
 
   const handleVoteEntityLeader = async (candidateUid: string) => {
     if (!currentUser || !isApprovedMember || busy) return;
@@ -227,6 +241,37 @@ export function EntityWorkspace({
       setThreadSteps([{ title: 'Step 1', text: '' }]);
       setBallotOptions([]);
       setTaggedUids([]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmitEntityAdvice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !adviceTitle.trim() || !adviceSummary.trim() || busy || writesDisabled) return;
+    setBusy(true);
+    setAdviceFeedback(null);
+    try {
+      const leaderUser = allUsers.find((u) => u.uid === computedLeaderUid);
+      await createProposal({
+        kind: 'group_advice',
+        level: entity.level,
+        scopeId: entity.scopeId,
+        scopeName: entity.name,
+        department: entity.department,
+        entityId: entity.id,
+        title: adviceTitle,
+        summary: adviceSummary,
+        steps: [],
+        ballotOptions: [],
+        taggedUsers: leaderUser && leaderUser.uid !== currentUser.uid ? [leaderUser] : [],
+        author: currentUser,
+      });
+      setAdviceTitle('');
+      setAdviceSummary('');
+      setAdviceFeedback(
+        `Advice submitted to ${entity.name}. Entity members can now vote; majority agreement inducts it into the Good Advice Book.`
+      );
     } finally {
       setBusy(false);
     }
@@ -900,9 +945,123 @@ export function EntityWorkspace({
                 participationHistory={participationHistory}
                 isUserRestricted={isUserRestricted}
                 isBlockedGroup={isBlockedGroup}
+                isGroupMember={isApprovedMember || isInvited}
               />
             ))
           )}
+        </div>
+      </div>
+
+      {/* Advice to Entity & Good Advice Book */}
+      <div className="space-y-4">
+        <div className="rounded-xl border border-[#D4AF37]/40 bg-gradient-to-br from-[#D4AF37]/10 via-white to-white dark:via-[#131720] dark:to-[#131720] p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BookOpen className="w-5 h-5 text-[#9A740B] dark:text-[#D4AF37]" />
+              <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+                Good Advice Book — {entity.name}
+              </h3>
+            </div>
+            <span className="text-xs font-mono text-stone-500 dark:text-stone-400">
+              {goodAdviceBookEntries.length} Inducted
+            </span>
+          </div>
+          {goodAdviceBookEntries.length === 0 ? (
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              No advice has achieved majority agreement from {entity.name} members yet.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {goodAdviceBookEntries.map((item) => {
+                const t = computeMajorityTally(votes.filter((v) => v.targetKey === item.id));
+                return (
+                  <div
+                    key={`book_${item.id}`}
+                    className="rounded-lg border border-[#D4AF37]/40 bg-white/80 dark:bg-[#0B0D12]/80 p-3.5 space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-cinzel text-sm font-semibold text-stone-900 dark:text-stone-100">
+                        {item.title}
+                      </span>
+                      <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                        {t.approve} Agree · {t.reject} Disagree
+                      </span>
+                    </div>
+                    <p className="text-xs text-stone-600 dark:text-stone-300">{item.summary}</p>
+                    <div className="text-[11px] text-stone-500 dark:text-stone-400">
+                      Advised by {item.authorName}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <Lightbulb className="w-4 h-4 text-[#D4AF37]" />
+            <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+              Give Advice to {entity.name}
+            </h3>
+          </div>
+          <p className="text-xs text-stone-500 dark:text-stone-400">
+            Anybody can offer constructive advice to this entity. Approved members vote on whether to induct it into the Good Advice Book.
+          </p>
+          {currentUser ? (
+            <form onSubmit={handleSubmitEntityAdvice} className="space-y-3">
+              <input
+                type="text"
+                required
+                disabled={writesDisabled}
+                value={adviceTitle}
+                onChange={(e) => setAdviceTitle(e.target.value)}
+                placeholder="Advice title..."
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+              />
+              <textarea
+                rows={2}
+                required
+                disabled={writesDisabled}
+                value={adviceSummary}
+                onChange={(e) => setAdviceSummary(e.target.value)}
+                placeholder={`Write your advice for ${entity.name}...`}
+                className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+              />
+              {adviceFeedback && (
+                <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                  {adviceFeedback}
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={busy || writesDisabled}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Submit Advice
+              </button>
+            </form>
+          ) : (
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              Sign in with Google to submit advice to {entity.name}.
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-4">
+          {entityAdvice.map((p) => (
+            <ProposalCard
+              key={p.id}
+              proposal={p}
+              votes={votes}
+              currentUser={currentUser}
+              participationHistory={participationHistory}
+              isUserRestricted={isUserRestricted}
+              isBlockedGroup={isBlockedGroup}
+              isGroupMember={isApprovedMember}
+            />
+          ))}
         </div>
       </div>
 

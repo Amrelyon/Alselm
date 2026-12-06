@@ -10,16 +10,20 @@ import {
   Home,
   Landmark,
   Layers,
+  LogOut,
   Map as MapIcon,
   MapPin,
+  MessageSquare,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Send,
   Shield,
   ShieldAlert,
   Sun,
   User as UserIcon,
   Users,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { AdminPanelView } from './components/AdminPanelView';
@@ -45,13 +49,16 @@ import {
 import {
   completeApprovedFamilyJoin,
   ensureUserProfile,
+  getEffectiveUserLockout,
   isUserModerationActive,
   markNotificationRead,
+  sendAdminContactMessage,
   syncGlobalCourtSeat,
   touchUserActivity,
 } from './lib/governanceService';
-import { generateUniversalId } from './lib/universalId';
+import { getDisplayUniversalId } from './lib/universalId';
 import {
+  AdminContactMessage,
   AdminDelegateRecord,
   AdminLeadApprovalRecord,
   BlockedGroupRecord,
@@ -133,6 +140,11 @@ export default function App() {
   const [participationHistory, setParticipationHistory] = useState<ParticipationHistoryEntry[]>([]);
   const [treasuryFundings, setTreasuryFundings] = useState<TreasuryFunding[]>([]);
   const [leaderTreasuryConfigs, setLeaderTreasuryConfigs] = useState<LeaderTreasuryConfig[]>([]);
+  const [adminMessages, setAdminMessages] = useState<AdminContactMessage[]>([]);
+  const [lockoutMessageText, setLockoutMessageText] = useState('');
+  const [lockoutSendBusy, setLockoutSendBusy] = useState(false);
+  const [lockoutSendError, setLockoutSendError] = useState<string | null>(null);
+  const [lockoutSendNotice, setLockoutSendNotice] = useState<string | null>(null);
 
   const [route, setRoute] = useState<ActiveRoute>({ view: 'map' });
   const [createEntityOpen, setCreateEntityOpen] = useState(false);
@@ -208,20 +220,11 @@ export default function App() {
     };
   }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified]);
 
-  // Public governance streams (scoped to match Firestore security rule constraints)
+  // Core membership & block status listeners (always active so lockout & unblocking resolve in real time)
   useEffect(() => {
     const ALL_LEVELS: GovernanceLevel[] = ['global', 'national', 'city', 'district', 'family'];
-    const JURISDICTION_LEVELS: Array<Jurisdiction['level']> = ['national', 'city', 'district', 'family'];
     const MEMBERSHIP_STATUSES: Array<EntityMembership['status']> = ['pending', 'invited', 'approved', 'rejected'];
     const unsubs: Array<() => void> = [];
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'jurisdictions'), where('level', 'in', JURISDICTION_LEVELS)),
-        (snap) => setDbJurisdictions(snap.docs.map((d) => d.data() as Jurisdiction)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'jurisdictions')
-      )
-    );
 
     unsubs.push(
       onSnapshot(
@@ -241,116 +244,9 @@ export default function App() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'candidates'), where('level', 'in', ALL_LEVELS)),
-        (snap) => setCandidates(snap.docs.map((d) => d.data() as Candidate)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'candidates')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'votes'), where('level', 'in', ALL_LEVELS)),
-        (snap) => setVotes(snap.docs.map((d) => d.data() as VoteRecord)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'votes')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'proposals'), where('level', 'in', ALL_LEVELS)),
-        (snap) => {
-          const toMs = (ts: unknown) => {
-            if (ts && typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
-              return (ts as { toMillis: () => number }).toMillis();
-            }
-            const parsed = Date.parse(String(ts || ''));
-            return Number.isFinite(parsed) ? parsed : 0;
-          };
-          const list = snap.docs.map((d) => d.data() as Proposal);
-          list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
-          setProposals(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'proposals')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'forceMembers'), where('level', 'in', ALL_LEVELS)),
-        (snap) => setForceMembers(snap.docs.map((d) => d.data() as ForceMember)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'forceMembers')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'familyJoinRequests'),
-          where('status', 'in', ['pending', 'approved', 'completed', 'rejected'])
-        ),
-        (snap) => setFamilyJoinRequests(snap.docs.map((d) => d.data() as FamilyJoinRequest)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'familyJoinRequests')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'familyRemovalRequests'),
-          where('status', 'in', ['pending', 'removed', 'rejected'])
-        ),
-        (snap) => setFamilyRemovalRequests(snap.docs.map((d) => d.data() as FamilyRemovalRequest)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'familyRemovalRequests')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
         query(collection(db, 'blockedGroups'), where('groupType', 'in', ['jurisdiction', 'entity'])),
         (snap) => setBlockedGroups(snap.docs.map((d) => d.data() as BlockedGroupRecord)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'blockedGroups')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'participationHistory'),
-          where('targetType', 'in', ['proposal', 'comment', 'candidate', 'entity'])
-        ),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as ParticipationHistoryEntry);
-          list.sort((a, b) => (a.version || 0) - (b.version || 0));
-          setParticipationHistory(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'participationHistory')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'treasuryFundings'), where('level', 'in', ALL_LEVELS)),
-        (snap) => {
-          const toMs = (ts: unknown) => {
-            if (ts && typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
-              return (ts as { toMillis: () => number }).toMillis();
-            }
-            const parsed = Date.parse(String(ts || ''));
-            return Number.isFinite(parsed) ? parsed : 0;
-          };
-          const list = snap.docs.map((d) => d.data() as TreasuryFunding);
-          list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
-          setTreasuryFundings(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'treasuryFundings')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'leaderTreasuryConfigs'), where('level', 'in', ALL_LEVELS)),
-        (snap) => setLeaderTreasuryConfigs(snap.docs.map((d) => d.data() as LeaderTreasuryConfig)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'leaderTreasuryConfigs')
       )
     );
 
@@ -456,7 +352,6 @@ export default function App() {
     return () => unsubs.forEach((u) => u());
   }, [authReady, firebaseUser]);
 
-  // Role-aware listener for userReports (moderators/Global Court view full queue; citizens view own reports)
   const isBootstrapOwner = Boolean(
     firebaseUser?.emailVerified && firebaseUser.email === 'amrelyon@gmail.com'
   );
@@ -483,6 +378,153 @@ export default function App() {
       (isBootstrapOwner || myFirestoreSeat || myApprovedAdminLead || myApprovedModDelegate)
   );
 
+  const effectiveLockout = getEffectiveUserLockout({
+    user: userProfile,
+    userModerations,
+    blockedGroups,
+    entityMembers,
+    entities: [...SEED_ENTITIES, ...dbEntities],
+    exemptAdmin: isBootstrapOwner,
+  });
+
+  // Public governance data streams — suspended whenever user or user's Country/City/District/Family/Entity is blocked
+  useEffect(() => {
+    if (effectiveLockout.locked) {
+      setDbJurisdictions([]);
+      setCandidates([]);
+      setVotes([]);
+      setProposals([]);
+      setForceMembers([]);
+      setFamilyJoinRequests([]);
+      setFamilyRemovalRequests([]);
+      setParticipationHistory([]);
+      setTreasuryFundings([]);
+      setLeaderTreasuryConfigs([]);
+      return;
+    }
+
+    const ALL_LEVELS: GovernanceLevel[] = ['global', 'national', 'city', 'district', 'family'];
+    const JURISDICTION_LEVELS: Array<Jurisdiction['level']> = ['national', 'city', 'district', 'family'];
+    const unsubs: Array<() => void> = [];
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'jurisdictions'), where('level', 'in', JURISDICTION_LEVELS)),
+        (snap) => setDbJurisdictions(snap.docs.map((d) => d.data() as Jurisdiction)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'jurisdictions')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'candidates'), where('level', 'in', ALL_LEVELS)),
+        (snap) => setCandidates(snap.docs.map((d) => d.data() as Candidate)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'candidates')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'votes'), where('level', 'in', ALL_LEVELS)),
+        (snap) => setVotes(snap.docs.map((d) => d.data() as VoteRecord)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'votes')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'proposals'), where('level', 'in', ALL_LEVELS)),
+        (snap) => {
+          const toMs = (ts: unknown) => {
+            if (ts && typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
+              return (ts as { toMillis: () => number }).toMillis();
+            }
+            const parsed = Date.parse(String(ts || ''));
+            return Number.isFinite(parsed) ? parsed : 0;
+          };
+          const list = snap.docs.map((d) => d.data() as Proposal);
+          list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
+          setProposals(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'proposals')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'forceMembers'), where('level', 'in', ALL_LEVELS)),
+        (snap) => setForceMembers(snap.docs.map((d) => d.data() as ForceMember)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'forceMembers')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'familyJoinRequests'),
+          where('status', 'in', ['pending', 'approved', 'completed', 'rejected'])
+        ),
+        (snap) => setFamilyJoinRequests(snap.docs.map((d) => d.data() as FamilyJoinRequest)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'familyJoinRequests')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'familyRemovalRequests'),
+          where('status', 'in', ['pending', 'removed', 'rejected'])
+        ),
+        (snap) => setFamilyRemovalRequests(snap.docs.map((d) => d.data() as FamilyRemovalRequest)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'familyRemovalRequests')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'participationHistory'),
+          where('targetType', 'in', ['proposal', 'comment', 'candidate', 'entity'])
+        ),
+        (snap) => {
+          const list = snap.docs.map((d) => d.data() as ParticipationHistoryEntry);
+          list.sort((a, b) => (a.version || 0) - (b.version || 0));
+          setParticipationHistory(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'participationHistory')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'treasuryFundings'), where('level', 'in', ALL_LEVELS)),
+        (snap) => {
+          const toMs = (ts: unknown) => {
+            if (ts && typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
+              return (ts as { toMillis: () => number }).toMillis();
+            }
+            const parsed = Date.parse(String(ts || ''));
+            return Number.isFinite(parsed) ? parsed : 0;
+          };
+          const list = snap.docs.map((d) => d.data() as TreasuryFunding);
+          list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
+          setTreasuryFundings(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'treasuryFundings')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'leaderTreasuryConfigs'), where('level', 'in', ALL_LEVELS)),
+        (snap) => setLeaderTreasuryConfigs(snap.docs.map((d) => d.data() as LeaderTreasuryConfig)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'leaderTreasuryConfigs')
+      )
+    );
+
+    return () => unsubs.forEach((u) => u());
+  }, [effectiveLockout.locked]);
+
   useEffect(() => {
     if (!authReady || !firebaseUser) {
       setUserReports([]);
@@ -497,6 +539,36 @@ export default function App() {
       reportsQuery,
       (snap) => setUserReports(snap.docs.map((d) => d.data() as UserReport)),
       (err) => handleFirestoreError(err, OperationType.LIST, 'userReports')
+    );
+
+    return () => unsub();
+  }, [authReady, firebaseUser, canQueryAllReports]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser) {
+      setAdminMessages([]);
+      return;
+    }
+
+    const msgQuery = canQueryAllReports
+      ? query(collection(db, 'adminMessages'), where('status', 'in', ['open', 'replied']))
+      : query(collection(db, 'adminMessages'), where('senderUid', '==', firebaseUser.uid));
+
+    const unsub = onSnapshot(
+      msgQuery,
+      (snap) => {
+        const toMs = (ts: unknown) => {
+          if (ts && typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
+            return (ts as { toMillis: () => number }).toMillis();
+          }
+          const parsed = Date.parse(String(ts || ''));
+          return Number.isFinite(parsed) ? parsed : 0;
+        };
+        const list = snap.docs.map((d) => d.data() as AdminContactMessage);
+        list.sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
+        setAdminMessages(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'adminMessages')
     );
 
     return () => unsub();
@@ -697,6 +769,156 @@ export default function App() {
   };
 
   const activeEntity = route.view === 'entity' ? entities.find((e) => e.id === route.entityId) : undefined;
+
+  const handleSendLockoutContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userProfile || lockoutSendBusy || !lockoutMessageText.trim()) return;
+    setLockoutSendBusy(true);
+    setLockoutSendError(null);
+    setLockoutSendNotice(null);
+    try {
+      await sendAdminContactMessage({
+        sender: userProfile,
+        lockout: effectiveLockout,
+        message: lockoutMessageText,
+      });
+      setLockoutMessageText('');
+      setLockoutSendNotice('Your message was sent to the Admin Panel. Wait for an Admin reply or unblock review.');
+    } catch (err) {
+      setLockoutSendError(err instanceof Error ? err.message : 'Unable to send message to Admin.');
+    } finally {
+      setLockoutSendBusy(false);
+    }
+  };
+
+  if (authReady && userProfile && effectiveLockout.locked) {
+    const myAdminMessages = adminMessages.filter((m) => m.senderUid === userProfile.uid);
+    return (
+      <div className="min-h-[100dvh] bg-[#FAF9F5] dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 flex flex-col">
+        <header className="border-b border-stone-200 dark:border-stone-800 bg-white dark:bg-[#10131B] px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
+          <BrandMark size="sm" showText />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDarkMode((d) => !d)}
+              aria-label="Toggle theme"
+              className="p-2 rounded-lg border border-stone-200 dark:border-stone-800 text-stone-600 dark:text-[#D4AF37] cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-stone-300 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 max-w-2xl w-full mx-auto p-4 sm:p-8 space-y-5">
+          <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-5 space-y-2.5">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-red-700 dark:text-red-300 uppercase tracking-wider">
+              <ShieldAlert className="w-4 h-4" />
+              <span>Platform Access Suspended · Contact Admin Only</span>
+            </div>
+            <h1 className="font-cinzel text-xl sm:text-2xl font-bold text-stone-900 dark:text-stone-100">
+              {effectiveLockout.source === 'user'
+                ? 'Your Account Has Been Blocked'
+                : `Your ${effectiveLockout.source?.toUpperCase()} Group (${effectiveLockout.scopeName}) Has Been Blocked`}
+            </h1>
+            <p className="text-xs sm:text-sm text-stone-700 dark:text-stone-200">
+              Until unblocked by Admin or the Global Court, you cannot view or use any platform workspace, map, group, or vote. You may only contact Admin below.
+            </p>
+            {effectiveLockout.reason && (
+              <div className="text-xs font-medium text-red-800 dark:text-red-200 bg-white/60 dark:bg-[#0B0D12]/60 rounded-lg px-3 py-2">
+                Reason: {effectiveLockout.reason}
+              </div>
+            )}
+            <div className="text-[11px] font-mono text-stone-600 dark:text-stone-400">
+              Signed in as {userProfile.displayName} · Alirada UID: {getDisplayUniversalId(userProfile) || 'Not added'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+              <MessageSquare className="w-4 h-4" />
+              <span>Contact Admin ({myAdminMessages.length})</span>
+            </div>
+
+            {effectiveLockout.contactMuted ? (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-300">
+                <VolumeX className="w-4 h-4 shrink-0" />
+                <span>
+                  You have been muted by Admin and cannot send messages right now. You will regain access once Admin unmutes or unblocks you or your group.
+                </span>
+              </div>
+            ) : (
+              <form onSubmit={handleSendLockoutContact} className="space-y-3">
+                <textarea
+                  rows={3}
+                  required
+                  value={lockoutMessageText}
+                  onChange={(e) => setLockoutMessageText(e.target.value)}
+                  placeholder="Write an appeal or message directly to the Admin Panel..."
+                  maxLength={1500}
+                  className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                />
+                {lockoutSendError && (
+                  <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400">
+                    {lockoutSendError}
+                  </div>
+                )}
+                {lockoutSendNotice && (
+                  <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                    {lockoutSendNotice}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={lockoutSendBusy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {lockoutSendBusy ? 'Sending...' : 'Send Message to Admin'}
+                </button>
+              </form>
+            )}
+
+            {myAdminMessages.length > 0 && (
+              <div className="space-y-2.5 pt-3 border-t border-stone-200 dark:border-stone-800">
+                {myAdminMessages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-3 text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between text-[11px] text-stone-500">
+                      <span>Your Message ({msg.lockoutScopeName})</span>
+                      <span className="font-mono uppercase">{msg.status}</span>
+                    </div>
+                    <p className="text-stone-800 dark:text-stone-200 whitespace-pre-line">
+                      {msg.message}
+                    </p>
+                    {msg.adminReply && (
+                      <div className="rounded border border-emerald-500/30 bg-emerald-500/5 p-2.5 space-y-1">
+                        <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                          Admin Reply ({msg.repliedByName || 'Admin'})
+                        </div>
+                        <p className="text-stone-700 dark:text-stone-200 whitespace-pre-line">
+                          {msg.adminReply}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <APIProvider apiKey={MAPS_API_KEY} libraries={['marker', 'places', 'geocoding']} language="en" region="US">
@@ -962,7 +1184,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setRoute({ view: 'profile' })}
-                title={`${userProfile.displayName} (${userProfile.universalId || generateUniversalId(userProfile.uid)})`}
+                title={`${userProfile.displayName} (${getDisplayUniversalId(userProfile) || 'Add Alirada UID'})`}
                 className={`w-full flex items-center ${
                   sidebarCollapsed ? 'justify-center p-1.5' : 'gap-3 text-left p-2'
                 } rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800/60 transition-colors cursor-pointer`}
@@ -985,7 +1207,7 @@ export default function App() {
                       {userProfile.displayName}
                     </div>
                     <div className="text-[10px] font-mono text-[#9A740B] dark:text-[#D4AF37] truncate notranslate" translate="no">
-                      {userProfile.universalId || generateUniversalId(userProfile.uid)}
+                      {getDisplayUniversalId(userProfile) || 'Add Alirada UID'}
                     </div>
                     <div className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
                       {userProfile.countryName || 'Select Country'}
@@ -1259,6 +1481,7 @@ export default function App() {
                       force_report: 'force',
                       department_discussion: 'departments',
                       entity_discussion: 'entities',
+                      group_advice: 'advice',
                     };
                     navigateToLevel(prop.level, tabMap[prop.kind], prop.scopeId, prop.scopeName);
                   }
@@ -1303,6 +1526,7 @@ export default function App() {
                 myGlobalCourtProof={myGlobalCourtProof}
                 hasSyncedGlobalCourtSeat={Boolean(myFirestoreSeat)}
                 participationHistory={participationHistory}
+                adminMessages={adminMessages}
                 isUserRestricted={myModerationState.restricted}
                 onSignIn={handleSignIn}
               />
@@ -1353,11 +1577,20 @@ export default function App() {
                             if (!n.read) await markNotificationRead(n.id);
                             if (n.type === 'admin_moderation' || n.type === 'global_court_review') {
                               setRoute({ view: 'admin' });
+                            } else if (n.type === 'admin_contact_reply') {
+                              setRoute({ view: 'notifications' });
                             } else if (n.type === 'family_member_removed') {
                               setRoute({ view: 'profile' });
-                            } else if (n.type === 'treasury_payment_received') {
+                            } else if (
+                              n.type === 'treasury_payment_received' ||
+                              n.type === 'treasury_payment_pending' ||
+                              n.type === 'treasury_payment_confirmed'
+                            ) {
                               const j = jurisdictions.find((item) => item.id === n.scopeId);
                               navigateToLevel(n.level, 'departments', n.scopeId, j?.name || 'Global Commons');
+                            } else if (n.type === 'advice_submitted') {
+                              const j = jurisdictions.find((item) => item.id === n.scopeId);
+                              navigateToLevel(n.level, 'advice', n.scopeId, j?.name || 'Global Commons');
                             } else if (
                               n.type === 'family_join_request' ||
                               n.type === 'family_join_approved' ||
@@ -1411,6 +1644,7 @@ export default function App() {
                 participationHistory={participationHistory}
                 treasuryFundings={treasuryFundings}
                 leaderTreasuryConfigs={leaderTreasuryConfigs}
+                globalCourtSeats={globalCourtSeats}
                 onEnterEntity={(ent) => setRoute({ view: 'entity', entityId: ent.id })}
                 onOpenCreateEntity={() => setCreateEntityOpen(true)}
                 onNavigateProfile={() => setRoute({ view: 'profile' })}

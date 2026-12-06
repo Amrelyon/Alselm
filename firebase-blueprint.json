@@ -6,7 +6,7 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "universalId": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^ALS-[A-Z0-9\\-]+$" },
+        "universalId": { "type": "string", "minLength": 0, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "photoURL": { "type": "string", "maxLength": 1000 },
         "bio": { "type": "string", "maxLength": 500 },
@@ -177,7 +177,8 @@
             "force_command",
             "force_report",
             "department_discussion",
-            "entity_discussion"
+            "entity_discussion",
+            "group_advice"
           ]
         },
         "level": { "type": "string", "enum": ["global", "national", "city", "district", "family"] },
@@ -185,6 +186,8 @@
         "scopeName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "department": { "type": "string", "maxLength": 40 },
         "entityId": { "type": "string", "maxLength": 128 },
+        "commandType": { "type": "string", "enum": ["higher_court", "group_leader"] },
+        "reportTarget": { "type": "string", "enum": ["leader", "higher_court"] },
         "title": { "type": "string", "minLength": 2, "maxLength": 200 },
         "summary": { "type": "string", "minLength": 2, "maxLength": 3000 },
         "steps": { "type": "array", "description": "Up to 15 step-by-step guide entries with text, video, image, and links." },
@@ -287,7 +290,11 @@
             "family_member_removed",
             "admin_moderation",
             "global_court_review",
-            "treasury_payment_received"
+            "treasury_payment_received",
+            "treasury_payment_pending",
+            "treasury_payment_confirmed",
+            "advice_submitted",
+            "admin_contact_reply"
           ]
         },
         "title": { "type": "string", "minLength": 1, "maxLength": 180 },
@@ -312,7 +319,7 @@
         "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "applicantPhoto": { "type": "string", "maxLength": 1000 },
-        "applicantUniversalId": { "type": "string", "maxLength": 32 },
+        "applicantUniversalId": { "type": "string", "maxLength": 64 },
         "approvals": { "type": "array", "description": "UIDs of existing Family members who accepted." },
         "rejections": { "type": "array", "description": "UIDs of existing Family members who rejected." },
         "status": { "type": "string", "enum": ["pending", "approved", "completed", "rejected"] },
@@ -333,7 +340,7 @@
         "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "targetPhoto": { "type": "string", "maxLength": 1000 },
-        "targetUniversalId": { "type": "string", "maxLength": 32 },
+        "targetUniversalId": { "type": "string", "maxLength": 64 },
         "initiatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "initiatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "reason": { "type": "string", "maxLength": 500 },
@@ -380,6 +387,9 @@
         "frozenUntilMs": { "type": "number" },
         "freezeDurationLabel": { "type": "string", "maxLength": 80 },
         "reason": { "type": "string", "maxLength": 500 },
+        "contactMuted": { "type": "boolean" },
+        "mutedBy": { "type": "string", "maxLength": 128 },
+        "mutedByName": { "type": "string", "maxLength": 120 },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -431,7 +441,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "photoURL": { "type": "string", "maxLength": 1000 },
-        "universalId": { "type": "string", "maxLength": 32 },
+        "universalId": { "type": "string", "maxLength": 64 },
         "delegatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "delegatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "tasks": { "type": "array", "description": "Delegated permissions list." },
@@ -452,7 +462,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "photoURL": { "type": "string", "maxLength": 1000 },
-        "universalId": { "type": "string", "maxLength": 32 },
+        "universalId": { "type": "string", "maxLength": 64 },
         "candidateId": { "type": "string", "maxLength": 260 },
         "globalCourtStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "reviewedByUid": { "type": "string", "maxLength": 128 },
@@ -522,7 +532,7 @@
         "funderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "funderName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "funderPhoto": { "type": "string", "maxLength": 1000 },
-        "funderUniversalId": { "type": "string", "maxLength": 32 },
+        "funderUniversalId": { "type": "string", "maxLength": 64 },
         "funderAliradaUid": { "type": "string", "minLength": 1, "maxLength": 64 },
         "amountPts": { "type": "number" },
         "currency": { "type": "string", "enum": ["PTS"] },
@@ -531,9 +541,15 @@
         "orderNumber": { "type": "string", "maxLength": 128 },
         "triggerSource": { "type": "string", "maxLength": 40 },
         "serviceType": { "type": "string", "maxLength": 64 },
+        "aliradaStatus": { "type": "string", "maxLength": 64 },
+        "aliradaConfirmRef": { "type": "string", "maxLength": 128 },
+        "confirmedByUid": { "type": "string", "maxLength": 128 },
+        "confirmedByName": { "type": "string", "maxLength": 120 },
+        "confirmedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
         "clientInfoSummary": { "type": "string", "maxLength": 500 },
         "note": { "type": "string", "maxLength": 300 },
-        "status": { "type": "string", "enum": ["COMPLETED"] },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -582,6 +598,34 @@
         "id", "level", "scopeId", "scopeName", "leaderUid", "targetAliradaUid",
         "triggerEnabled", "triggerType", "targetLockMode", "causes",
         "updatedBy", "updatedByName", "createdAt", "updatedAt"
+      ]
+    },
+    "AdminContactMessage": {
+      "title": "AdminContactMessage",
+      "description": "Direct appeal/contact message sent to Admin by a blocked user or member of a blocked group.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderPhoto": { "type": "string", "maxLength": 1000 },
+        "senderAliradaUid": { "type": "string", "maxLength": 64 },
+        "lockoutSource": { "type": "string", "enum": ["user", "group", "country", "city", "district", "family"] },
+        "lockoutScopeId": { "type": "string", "maxLength": 128 },
+        "lockoutScopeName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "blockReason": { "type": "string", "maxLength": 500 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "adminReply": { "type": "string", "maxLength": 1500 },
+        "repliedByUid": { "type": "string", "maxLength": 128 },
+        "repliedByName": { "type": "string", "maxLength": 120 },
+        "repliedAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["open", "replied"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "senderUid", "senderName", "lockoutSource", "lockoutScopeName",
+        "message", "status", "createdAt", "updatedAt"
       ]
     }
   },
@@ -681,6 +725,10 @@
     "/leaderTreasuryConfigs/{configId}": {
       "schema": { "$ref": "#/entities/LeaderTreasuryConfig" },
       "description": "Elected Leader payment trigger widget configuration and public cause percentage allocations."
+    },
+    "/adminMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/AdminContactMessage" },
+      "description": "Blocked user / blocked group member contact messages to Admin."
     }
   }
 }

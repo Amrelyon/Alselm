@@ -46,7 +46,10 @@ interface ProposalCardProps {
   participationHistory?: ParticipationHistoryEntry[];
   isUserRestricted?: boolean;
   isBlockedGroup?: boolean;
+  isGroupMember?: boolean;
+  canIssueHigherCourtDecision?: boolean;
   onReportDisagreement?: (proposal: Proposal) => void;
+  onIssueHigherCourtCommand?: (reportProposal: Proposal) => void;
 }
 
 const KIND_LABELS: Record<Proposal['kind'], string> = {
@@ -59,6 +62,7 @@ const KIND_LABELS: Record<Proposal['kind'], string> = {
   force_report: 'Force Report',
   department_discussion: 'Department Discussion & Policy',
   entity_discussion: 'Entity Discussion & Policy',
+  group_advice: 'Advice to Group',
 };
 
 export function ProposalCard({
@@ -68,7 +72,10 @@ export function ProposalCard({
   participationHistory = [],
   isUserRestricted = false,
   isBlockedGroup = false,
+  isGroupMember = true,
+  canIssueHigherCourtDecision = false,
   onReportDisagreement,
+  onIssueHigherCourtCommand,
 }: ProposalCardProps) {
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [comments, setComments] = useState<ProposalComment[]>([]);
@@ -114,7 +121,13 @@ export function ProposalCard({
   const tally = computeMajorityTally(proposalVotes);
 
   const isPoster = currentUser?.uid === proposal.authorUid;
-  const canEditOwnWrites = !isUserRestricted && !isBlockedGroup;
+  const canParticipateWrites = !isUserRestricted && !isBlockedGroup && isGroupMember;
+  const canEditOwnWrites =
+    !isUserRestricted &&
+    !isBlockedGroup &&
+    (isGroupMember || proposal.kind === 'group_advice');
+  const isInGoodAdviceBook =
+    proposal.kind === 'group_advice' && tally.approve > tally.reject && tally.approve >= 1;
   const hasBallotOptions = proposal.ballotOptions && proposal.ballotOptions.length > 0;
   const canEditBallotOptions =
     proposal.kind === 'department_discussion' ||
@@ -300,6 +313,34 @@ export function ProposalCard({
             <span className="font-medium text-[#9A740B] dark:text-[#D4AF37]">
               {KIND_LABELS[proposal.kind]}
             </span>
+            {(proposal.kind === 'command' || proposal.kind === 'force_command') && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="px-2 py-0.5 rounded border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#9A740B] dark:text-[#D4AF37] font-semibold">
+                  {proposal.commandType === 'higher_court'
+                    ? 'Higher-Level Court Command'
+                    : 'Elected Leader Command'}
+                </span>
+              </>
+            )}
+            {(proposal.kind === 'report' || proposal.kind === 'force_report') && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold">
+                  {proposal.reportTarget === 'higher_court'
+                    ? 'Reported to Higher-Level Court'
+                    : 'Reported to Elected Leader'}
+                </span>
+              </>
+            )}
+            {isInGoodAdviceBook && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold">
+                  In Good Advice Book
+                </span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>{LEVEL_SPECS[proposal.level].shortLabel}</span>
             <span aria-hidden="true">·</span>
@@ -563,18 +604,39 @@ export function ProposalCard({
                 {proposal.kind === 'court_case' ? 'Settle Case by Majority' : 'Finalize Majority Outcome'}
               </button>
             )}
-            {(proposal.kind === 'command' || proposal.kind === 'force_command') && onReportDisagreement && (
-              <button
-                type="button"
-                onClick={() => onReportDisagreement(proposal)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer"
-              >
-                <Flag className="w-3.5 h-3.5" />
-                Report Disagreement
-              </button>
-            )}
+            {(proposal.kind === 'command' || proposal.kind === 'force_command') &&
+              onReportDisagreement &&
+              canParticipateWrites && (
+                <button
+                  type="button"
+                  onClick={() => onReportDisagreement(proposal)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer"
+                >
+                  <Flag className="w-3.5 h-3.5" />
+                  Report Disagreement
+                </button>
+              )}
+            {(proposal.kind === 'report' || proposal.kind === 'force_report') &&
+              proposal.reportTarget === 'higher_court' &&
+              canIssueHigherCourtDecision &&
+              onIssueHigherCourtCommand && (
+                <button
+                  type="button"
+                  onClick={() => onIssueHigherCourtCommand(proposal)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#D4AF37]/50 bg-[#D4AF37]/10 text-[#9A740B] dark:text-[#D4AF37] hover:bg-[#D4AF37]/20 transition-colors cursor-pointer"
+                >
+                  <Gavel className="w-3.5 h-3.5" />
+                  Issue Higher Court Command
+                </button>
+              )}
           </div>
         </div>
+
+        {!isGroupMember && (
+          <div className="rounded-lg border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] px-3 py-2 text-xs text-stone-600 dark:text-stone-400">
+            View-only mode: You are viewing {proposal.scopeName} from outside. Only members of this group can vote, enter discussions, or post commands here.
+          </div>
+        )}
 
         {hasBallotOptions ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -585,7 +647,7 @@ export function ProposalCard({
                 <button
                   key={opt.id}
                   type="button"
-                  disabled={!currentUser || votingBusy || !canEditOwnWrites}
+                  disabled={!currentUser || votingBusy || !canParticipateWrites}
                   onClick={() => handleVote(opt.id)}
                   className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border text-left text-sm transition-colors cursor-pointer disabled:opacity-50 ${
                     isSelected
@@ -609,7 +671,7 @@ export function ProposalCard({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={!currentUser || votingBusy || !canEditOwnWrites}
+                disabled={!currentUser || votingBusy || !canParticipateWrites}
                 onClick={() => handleVote('approve')}
                 className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
                   myVote?.choice === 'approve'
@@ -624,7 +686,7 @@ export function ProposalCard({
 
               <button
                 type="button"
-                disabled={!currentUser || votingBusy || !canEditOwnWrites}
+                disabled={!currentUser || votingBusy || !canParticipateWrites}
                 onClick={() => handleVote('reject')}
                 className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
                   myVote?.choice === 'reject'
@@ -897,46 +959,52 @@ export function ProposalCard({
             )}
 
             {currentUser ? (
-              <form onSubmit={handleSubmitComment} className="space-y-2">
-                {replyingTo && (
-                  <div className="flex items-center justify-between text-xs text-[#9A740B] dark:text-[#D4AF37] bg-[#D4AF37]/10 px-3 py-1.5 rounded-lg">
-                    <span>
-                      {isPoster ? 'Posting Poster Reply to' : 'Replying to'} {replyingTo.authorName}
-                    </span>
+              canParticipateWrites ? (
+                <form onSubmit={handleSubmitComment} className="space-y-2">
+                  {replyingTo && (
+                    <div className="flex items-center justify-between text-xs text-[#9A740B] dark:text-[#D4AF37] bg-[#D4AF37]/10 px-3 py-1.5 rounded-lg">
+                      <span>
+                        {isPoster ? 'Posting Poster Reply to' : 'Replying to'} {replyingTo.authorName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setReplyingTo(null)}
+                        className="underline cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      disabled={!canParticipateWrites}
+                      value={newComment}
+                      onChange={(e) => setNewComment(e.target.value)}
+                      placeholder={
+                        replyingTo
+                          ? `Write reply to ${replyingTo.authorName}...`
+                          : 'Add a comment or response...'
+                      }
+                      className="flex-1 px-3 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37] disabled:opacity-50"
+                    />
                     <button
-                      type="button"
-                      onClick={() => setReplyingTo(null)}
-                      className="underline cursor-pointer"
+                      type="submit"
+                      disabled={!newComment.trim() || submittingComment || !canParticipateWrites}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs transition-colors disabled:opacity-50 cursor-pointer shrink-0"
                     >
-                      Cancel
+                      <Send className="w-3.5 h-3.5" />
+                      Send
                     </button>
                   </div>
-                )}
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    disabled={!canEditOwnWrites}
-                    value={newComment}
-                    onChange={(e) => setNewComment(e.target.value)}
-                    placeholder={
-                      !canEditOwnWrites
-                        ? 'Comments paused while restricted or blocked'
-                        : replyingTo
-                        ? `Write reply to ${replyingTo.authorName}...`
-                        : 'Add a comment or response...'
-                    }
-                    className="flex-1 px-3 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37] disabled:opacity-50"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!newComment.trim() || submittingComment || !canEditOwnWrites}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs transition-colors disabled:opacity-50 cursor-pointer shrink-0"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    Send
-                  </button>
-                </div>
-              </form>
+                </form>
+              ) : (
+                <p className="text-xs text-stone-500 dark:text-stone-400">
+                  {!isGroupMember
+                    ? `View-only: Join ${proposal.scopeName} to enter discussions or comment.`
+                    : 'Comments paused while restricted or blocked.'}
+                </p>
+              )
             ) : (
               <p className="text-xs text-stone-500 dark:text-stone-400">
                 Sign in with Google to comment or reply.

@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Ban,
+  BookOpen,
   Building2,
   Check,
   CheckCircle2,
+  Clock,
   Coins,
   Copy,
   Crown,
@@ -20,6 +22,7 @@ import {
   RefreshCw,
   Settings2,
   Shield,
+  ShieldCheck,
   Trash2,
   UserMinus,
   Users,
@@ -37,6 +40,8 @@ import {
 import {
   castChangeableVote,
   completeApprovedFamilyJoin,
+  computeMajorityTally,
+  confirmLeaderTreasuryFunding,
   createProposal,
   editCandidateWithHistory,
   getEffectiveLeaderCauses,
@@ -44,6 +49,8 @@ import {
   getMemberActivityStatus,
   getMembersForLevel,
   isEligibleToVoteLevelLeader,
+  isHigherCourtAuthorityForGroup,
+  isMemberOfGovernanceGroup,
   joinOrFundForce,
   recordAliradaPayment,
   recordLeaderTreasuryFunding,
@@ -56,7 +63,7 @@ import {
   voteFamilyJoinRequest,
   voteFamilyRemovalRequest,
 } from '../lib/governanceService';
-import { generateUniversalId } from '../lib/universalId';
+import { getDisplayUniversalId } from '../lib/universalId';
 import {
   AliradaClientFieldConfig,
   AliradaServiceType,
@@ -64,12 +71,14 @@ import {
   BallotOption,
   Candidate,
   CivicEntity,
+  CommandType,
   DEPARTMENTS,
   DepartmentName,
   EntityMembership,
   FamilyJoinRequest,
   FamilyRemovalRequest,
   ForceMember,
+  GlobalCourtSeatRecord,
   GovernanceLevel,
   GuideStep,
   Jurisdiction,
@@ -83,6 +92,7 @@ import {
   PlatformPaymentConfig,
   Proposal,
   ProposalKind,
+  ReportTarget,
   TreasuryFunding,
   UserModerationRecord,
   UserProfile,
@@ -120,6 +130,7 @@ interface LevelGovernanceViewProps {
   participationHistory?: ParticipationHistoryEntry[];
   treasuryFundings?: TreasuryFunding[];
   leaderTreasuryConfigs?: LeaderTreasuryConfig[];
+  globalCourtSeats?: GlobalCourtSeatRecord[];
   onEnterEntity: (entity: CivicEntity) => void;
   onOpenCreateEntity: () => void;
   onNavigateProfile?: () => void;
@@ -136,6 +147,7 @@ const SUB_TABS: Array<{ id: LevelSubTab; label: string }> = [
   { id: 'leader', label: 'Leader' },
   { id: 'departments', label: 'Departments' },
   { id: 'entities', label: 'Entities' },
+  { id: 'advice', label: 'Advice & Book' },
   { id: 'members', label: 'Members' },
 ];
 
@@ -173,6 +185,7 @@ export function LevelGovernanceView({
   participationHistory = [],
   treasuryFundings = [],
   leaderTreasuryConfigs = [],
+  globalCourtSeats = [],
   onEnterEntity,
   onOpenCreateEntity,
   onNavigateProfile,
@@ -190,6 +203,11 @@ export function LevelGovernanceView({
   const [quickPayError, setQuickPayError] = useState<string | null>(null);
   const [quickPaySuccess, setQuickPaySuccess] = useState<string | null>(null);
   const [copiedLeaderAlirada, setCopiedLeaderAlirada] = useState(false);
+  const [confirmingFundingId, setConfirmingFundingId] = useState<string | null>(null);
+  const [confirmFallbackId, setConfirmFallbackId] = useState<string | null>(null);
+  const [confirmFundingError, setConfirmFundingError] = useState<string | null>(null);
+  const [confirmFundingSuccess, setConfirmFundingSuccess] = useState<string | null>(null);
+  const [copiedPendingRefId, setCopiedPendingRefId] = useState<string | null>(null);
 
   // Post-payment fallback entry only when Alirada SDK returns without numeric points
   const [pendingQuickPayReceipt, setPendingQuickPayReceipt] = useState<{
@@ -255,6 +273,8 @@ export function LevelGovernanceView({
   const [composerOpen, setComposerOpen] = useState(false);
   const [compKind, setCompKind] = useState<ProposalKind>('majority_law');
   const [compDept, setCompDept] = useState<DepartmentName>('Govern');
+  const [compCommandType, setCompCommandType] = useState<CommandType>('group_leader');
+  const [compReportTarget, setCompReportTarget] = useState<ReportTarget>('leader');
   const [compTitle, setCompTitle] = useState('');
   const [compSummary, setCompSummary] = useState('');
   const [compSteps, setCompSteps] = useState<GuideStep[]>([{ title: 'Step 1', text: '' }]);
@@ -262,6 +282,12 @@ export function LevelGovernanceView({
   const [newOpt, setNewOpt] = useState('');
   const [taggedUids, setTaggedUids] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+
+  // Public cross-group advice composer state
+  const [adviceTitle, setAdviceTitle] = useState('');
+  const [adviceSummary, setAdviceSummary] = useState('');
+  const [adviceBusy, setAdviceBusy] = useState(false);
+  const [adviceNotice, setAdviceNotice] = useState<string | null>(null);
 
   const scopesForLevel =
     level === 'global'
@@ -318,18 +344,31 @@ export function LevelGovernanceView({
   const leaderAliradaUid = leaderProfile?.aliradaUid?.trim() || '';
   const myAliradaUid = currentUser?.aliradaUid?.trim() || '';
 
-  // Force Members, Leader Treasury & Cause Allocations (automatic immutable ledger entries)
+  // Force Members, Leader Treasury & Cause Allocations (counted ONLY after elected Leader confirms through Alirada Payment)
   const levelForceMembers = forceMembers.filter((f) => f.level === level && f.scopeId === scopeId);
   const myForceMember = currentUser ? levelForceMembers.find((f) => f.uid === currentUser.uid) : undefined;
   const totalForceUsd = levelForceMembers.reduce((sum, f) => sum + (f.totalFundedUsd || 0), 0);
   const levelFundings = treasuryFundings.filter((f) => f.level === level && f.scopeId === scopeId);
-  const completedLevelFundings = levelFundings.filter(
-    (f) => (f.status as string) !== 'REJECTED'
-  );
+  const pendingLevelFundings = levelFundings.filter((f) => f.status === 'PENDING');
+  const completedLevelFundings = levelFundings.filter((f) => f.status === 'COMPLETED');
   const totalTreasuryPts = completedLevelFundings.reduce((sum, f) => sum + (f.amountPts || 0), 0);
   const activeLeaderConfig = leaderTreasuryConfigs.find(
     (c) => c.id === `${level}_${scopeId}`
   );
+  const isGroupMember = isMemberOfGovernanceGroup({
+    user: currentUser,
+    level,
+    scopeId,
+  });
+  const higherCourtAuth = isHigherCourtAuthorityForGroup({
+    user: currentUser,
+    level,
+    scopeId,
+    jurisdictions,
+    candidates,
+    votes,
+    globalCourtSeats,
+  });
   const effectiveTargetAliradaUid =
     activeLeaderConfig?.targetAliradaUid?.trim() || leaderAliradaUid;
   const quickPayWidgetCode =
@@ -402,8 +441,18 @@ export function LevelGovernanceView({
       ? proposals.filter((p) => p.level === 'global' && p.kind === 'majority_law')
       : [];
 
-  const openComposerFor = (kind: ProposalKind) => {
+  const openComposerFor = (kind: ProposalKind, overrideCommandType?: CommandType) => {
     setCompKind(kind);
+    if (overrideCommandType) {
+      setCompCommandType(overrideCommandType);
+    } else if (kind === 'command' || kind === 'force_command') {
+      setCompCommandType(
+        !isGroupMember && higherCourtAuth.authorized ? 'higher_court' : 'group_leader'
+      );
+    }
+    if (kind === 'report' || kind === 'force_report') {
+      setCompReportTarget('leader');
+    }
     setTaggedUids([]);
     setCompOptions([]);
     setComposerOpen(true);
@@ -415,12 +464,16 @@ export function LevelGovernanceView({
     setBusy(true);
     try {
       const taggedUsers = levelMembers.filter((m) => taggedUids.includes(m.uid));
+      const isCmd = compKind === 'command' || compKind === 'force_command';
+      const isRep = compKind === 'report' || compKind === 'force_report';
       await createProposal({
         kind: compKind,
         level,
         scopeId,
         scopeName,
         department: compKind === 'department_discussion' ? compDept : undefined,
+        commandType: isCmd ? compCommandType : undefined,
+        reportTarget: isRep ? compReportTarget : undefined,
         title: compTitle,
         summary: compSummary,
         steps: compSteps,
@@ -436,6 +489,34 @@ export function LevelGovernanceView({
       setComposerOpen(false);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSubmitAdvice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !adviceTitle.trim() || !adviceSummary.trim() || adviceBusy || writesDisabled) {
+      return;
+    }
+    setAdviceBusy(true);
+    setAdviceNotice(null);
+    try {
+      await createProposal({
+        kind: 'group_advice',
+        level,
+        scopeId,
+        scopeName,
+        title: adviceTitle,
+        summary: adviceSummary,
+        steps: [],
+        ballotOptions: [],
+        taggedUsers: currentLeaderCandidate && leaderProfile ? [leaderProfile] : [],
+        author: currentUser,
+      });
+      setAdviceTitle('');
+      setAdviceSummary('');
+      setAdviceNotice(`Your advice was submitted to ${scopeName}. Members of ${scopeName} can now vote to add it to their Good Advice Book.`);
+    } finally {
+      setAdviceBusy(false);
     }
   };
 
@@ -465,6 +546,76 @@ export function LevelGovernanceView({
     }
   };
 
+  const handleCopyPendingRef = async (fundingId: string, refCode: string) => {
+    try {
+      await navigator.clipboard.writeText(refCode);
+      setCopiedPendingRefId(fundingId);
+      window.setTimeout(() => setCopiedPendingRefId(null), 2000);
+    } catch {
+      // Clipboard blocked
+    }
+  };
+
+  const handleConfirmPendingFunding = async (funding: TreasuryFunding) => {
+    if (!currentUser || !isElectedLeader || confirmingFundingId || writesDisabled) return;
+    setConfirmingFundingId(funding.id);
+    setConfirmFallbackId(null);
+    setConfirmFundingError(null);
+    setConfirmFundingSuccess(null);
+
+    const pendingRef = funding.orderNumber || funding.transactionId;
+    try {
+      await navigator.clipboard?.writeText(pendingRef).catch(() => {});
+      const result = await openAliradaQuickPayWidget({
+        quickPayWidgetCode,
+        quickPayPreviewToken,
+        targetUid: funding.leaderAliradaUid || effectiveTargetAliradaUid || myAliradaUid || undefined,
+        enabledServices: ['p2p_transfer'],
+      });
+      const confirmed = await confirmLeaderTreasuryFunding({
+        funding,
+        leader: currentUser,
+        confirmRef: result.orderNumber || result.transactionId || pendingRef,
+        aliradaStatus: result.aliradaStatus || 'Confirmed',
+      });
+      setConfirmFundingSuccess(
+        `Confirmed ${confirmed.amountPts.toLocaleString()} PTS from ${confirmed.funderName} through Alirada Payment (Ref: ${confirmed.aliradaConfirmRef}). Funds are now counted in the ${scopeName} ledger.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Alirada confirmation widget closed.';
+      setConfirmFundingError(
+        `${msg} If you already completed P2P confirmation/redemption inside Alirada for ref "${pendingRef}", click "Complete Ledger Count" below.`
+      );
+      setConfirmFallbackId(funding.id);
+    } finally {
+      setConfirmingFundingId(null);
+    }
+  };
+
+  const handleManualConfirmFallback = async (funding: TreasuryFunding) => {
+    if (!currentUser || !isElectedLeader || confirmingFundingId || writesDisabled) return;
+    setConfirmingFundingId(funding.id);
+    setConfirmFundingError(null);
+    try {
+      const confirmed = await confirmLeaderTreasuryFunding({
+        funding,
+        leader: currentUser,
+        confirmRef: funding.orderNumber || funding.transactionId,
+        aliradaStatus: 'Confirmed by Leader in Alirada',
+      });
+      setConfirmFallbackId(null);
+      setConfirmFundingSuccess(
+        `Confirmed ${confirmed.amountPts.toLocaleString()} PTS from ${confirmed.funderName}. It is now counted in the ${scopeName} Treasury Ledger.`
+      );
+    } catch (err) {
+      setConfirmFundingError(
+        err instanceof Error ? err.message : 'Unable to confirm treasury transfer.'
+      );
+    } finally {
+      setConfirmingFundingId(null);
+    }
+  };
+
   const finalizeQuickPayFunding = async (opts: {
     pointsAmount: number;
     transactionId: string;
@@ -473,6 +624,7 @@ export function LevelGovernanceView({
     payerUid?: string;
     triggerSource?: string;
     serviceType?: string;
+    aliradaStatus?: string;
     clientInfoSummary?: string;
     redirectUrl?: string;
     note?: string;
@@ -494,12 +646,13 @@ export function LevelGovernanceView({
       orderNumber: opts.orderNumber,
       triggerSource: opts.triggerSource,
       serviceType: opts.serviceType,
+      aliradaStatus: opts.aliradaStatus,
       clientInfoSummary: opts.clientInfoSummary,
       note: opts.note,
       existingLevelFundings: levelFundings,
     });
     setQuickPaySuccess(
-      `Added ${recorded.amountPts.toLocaleString()} PTS under Leader ${recorded.leaderName}'s Treasury Ledger. Receipt / Ref: ${recorded.orderNumber || recorded.transactionId}.`
+      `Sent ${recorded.amountPts.toLocaleString()} PTS (Receipt / Ref: ${recorded.orderNumber || recorded.transactionId}) and notified Elected Leader ${recorded.leaderName}. Once ${recorded.leaderName} confirms the payment through Alirada Payment, it will be counted in the ${scopeName} ledger.`
     );
     if (opts.redirectUrl && /^https?:\/\//i.test(opts.redirectUrl)) {
       window.location.assign(opts.redirectUrl);
@@ -720,6 +873,14 @@ export function LevelGovernanceView({
     secondaryKind?: ProposalKind
   ) => {
     const items = scopedProposals.filter((p) => kinds.includes(p.kind));
+    const canHigherCourtCommandHere =
+      (primaryKind === 'command' || primaryKind === 'force_command') &&
+      higherCourtAuth.authorized;
+    const canCreatePrimary =
+      !writesDisabled &&
+      (primaryKind === 'group_advice' || isGroupMember || canHigherCourtCommandHere);
+    const canCreateSecondary = !writesDisabled && isGroupMember;
+
     return (
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -728,25 +889,33 @@ export function LevelGovernanceView({
           </h3>
           {currentUser ? (
             <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={writesDisabled}
-                onClick={() => openComposerFor(primaryKind)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-40"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                {primaryLabel}
-              </button>
-              {secondaryLabel && secondaryKind && (
+              {canCreatePrimary && (
                 <button
                   type="button"
-                  disabled={writesDisabled}
+                  onClick={() => openComposerFor(primaryKind)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-40"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {!isGroupMember && canHigherCourtCommandHere
+                    ? `Issue Higher Court Command (${higherCourtAuth.issuingScopeName || 'Higher Court'})`
+                    : primaryLabel}
+                </button>
+              )}
+              {secondaryLabel && secondaryKind && canCreateSecondary && (
+                <button
+                  type="button"
                   onClick={() => openComposerFor(secondaryKind)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-500/40 text-amber-700 dark:text-amber-400 font-semibold text-xs hover:bg-amber-500/10 cursor-pointer disabled:opacity-40"
                 >
                   <Flag className="w-3.5 h-3.5" />
                   {secondaryLabel}
                 </button>
+              )}
+              {!canCreatePrimary && !canCreateSecondary && !writesDisabled && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-stone-700 text-xs text-stone-500 dark:text-stone-400">
+                  <Lock className="w-3.5 h-3.5" />
+                  View Only (Not a Member of {scopeName})
+                </span>
               )}
             </div>
           ) : (
@@ -790,6 +959,50 @@ export function LevelGovernanceView({
                   </option>
                 ))}
               </select>
+            )}
+
+            {(compKind === 'command' || compKind === 'force_command') && (
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400">
+                  Command Type (Members always vote Approve / Reject on every command)
+                </label>
+                <select
+                  value={compCommandType}
+                  onChange={(e) => setCompCommandType(e.target.value as CommandType)}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                >
+                  {isGroupMember && (
+                    <option value="group_leader">
+                      Elected Group Leader Command (Commanding {scopeName})
+                    </option>
+                  )}
+                  {(higherCourtAuth.authorized || level === 'global') && (
+                    <option value="higher_court">
+                      Higher-Level Court Command (e.g. Global / National Court Decision)
+                    </option>
+                  )}
+                </select>
+              </div>
+            )}
+
+            {(compKind === 'report' || compKind === 'force_report') && (
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-stone-600 dark:text-stone-400">
+                  Report Escalation Target
+                </label>
+                <select
+                  value={compReportTarget}
+                  onChange={(e) => setCompReportTarget(e.target.value as ReportTarget)}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                >
+                  <option value="leader">
+                    Report to Elected Leader ({scopeName})
+                  </option>
+                  <option value="higher_court">
+                    Escalate to Higher-Level Group Court (To Decide &amp; Issue Command)
+                  </option>
+                </select>
+              </div>
             )}
 
             <input
@@ -915,10 +1128,26 @@ export function LevelGovernanceView({
                 participationHistory={participationHistory}
                 isUserRestricted={isUserRestricted}
                 isBlockedGroup={isGroupBlocked}
+                isGroupMember={isGroupMember}
+                canIssueHigherCourtDecision={higherCourtAuth.authorized}
+                onIssueHigherCourtCommand={
+                  higherCourtAuth.authorized
+                    ? (rep) => {
+                        setCompKind(rep.kind === 'force_report' ? 'force_command' : 'command');
+                        setCompCommandType('higher_court');
+                        setCompTitle(`Higher-Level Court Ruling: ${rep.title}`);
+                        setCompSummary(
+                          `Decision by ${higherCourtAuth.issuingScopeName || 'Higher Court'} on report "${rep.title}". Group members may vote to approve or reject this command.`
+                        );
+                        setComposerOpen(true);
+                      }
+                    : undefined
+                }
                 onReportDisagreement={
-                  p.kind === 'command' || p.kind === 'force_command'
+                  isGroupMember && (p.kind === 'command' || p.kind === 'force_command')
                     ? (orig) => {
                         setCompKind(orig.kind === 'force_command' ? 'force_report' : 'report');
+                        setCompReportTarget('higher_court');
                         setCompTitle(`Disagreement Report: ${orig.title}`);
                         setCompSummary(`Escalating disagreement on "${orig.title}" to ${spec.reportsTo}.`);
                         setComposerOpen(true);
@@ -998,6 +1227,24 @@ export function LevelGovernanceView({
           <span>
             <strong>{scopeName}</strong> is currently blocked by the Admin Panel. New proposals, votes, and leadership filings in this group are suspended until unblocked.
           </span>
+        </div>
+      )}
+
+      {!isGroupBlocked && !isGroupMember && level !== 'global' && (
+        <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-600 dark:text-stone-300">
+          <div className="flex items-center gap-2.5">
+            <Lock className="w-4 h-4 text-[#9A740B] dark:text-[#D4AF37] shrink-0" />
+            <span>
+              <strong>View-Only Access:</strong> You are not a member of <strong>{scopeName}</strong>. You can view discussions, commands, and treasury transparency, or offer advice in <strong>Advice &amp; Book</strong>, while voting and internal group actions remain restricted to members.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onTabChange('advice')}
+            className="px-3 py-1.5 rounded-lg border border-[#D4AF37]/50 text-[#9A740B] dark:text-[#D4AF37] font-semibold hover:bg-[#D4AF37]/10 shrink-0 cursor-pointer"
+          >
+            Give Advice →
+          </button>
         </div>
       )}
 
@@ -1782,7 +2029,7 @@ export function LevelGovernanceView({
                     Fund {scopeName} Elected Leader Treasury
                   </h3>
                   <p className="text-xs text-stone-500 dark:text-stone-400">
-                    No pre-order required. Sign in with Alirada using your Funder UID and the Target Leader UID below — every completed payment is automatically added to the Leader&apos;s funding ledger with its Receipt / Reference code and cannot be voided.
+                    No pre-order required. Sign in with Alirada using your Funder UID and the Target Leader UID below — once sent, the Elected Leader receives a notification and confirms receipt through Alirada Payment before it counts in the treasury ledger.
                   </p>
                 </div>
               </div>
@@ -1799,9 +2046,7 @@ export function LevelGovernanceView({
                         uid={currentLeaderCandidate.uid}
                         displayName={leaderProfile?.displayName || currentLeaderCandidate.displayName}
                         photoURL={leaderProfile?.photoURL || currentLeaderCandidate.photoURL}
-                        subtitle={
-                          leaderProfile?.universalId || generateUniversalId(currentLeaderCandidate.uid)
-                        }
+                        subtitle={getDisplayUniversalId(leaderProfile) || 'Alirada UID not added yet'}
                         size="md"
                       />
                     </div>
@@ -2606,7 +2851,128 @@ export function LevelGovernanceView({
               )}
             </div>
 
-            {/* Leader Treasury Ledger Grouped Under Leader Name & Funder Info (Immutable, Automatic) */}
+            {/* Pending Incoming Transfers Requiring Leader Confirmation via Alirada */}
+            {(pendingLevelFundings.length > 0 || confirmFundingError || confirmFundingSuccess) && (
+              <div className="rounded-xl border border-amber-500/40 bg-white dark:bg-[#131720] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-400">
+                      <Clock className="w-4 h-4" />
+                      <span>Pending Incoming Transfers — Awaiting Elected Leader Confirmation</span>
+                    </div>
+                    <h3 className="font-cinzel text-base font-semibold text-stone-900 dark:text-stone-100 mt-0.5">
+                      Leader Alirada Payment Verification ({pendingLevelFundings.length})
+                    </h3>
+                    <p className="text-xs text-stone-500 dark:text-stone-400">
+                      Pending payments do not count toward Total Leader Treasury or Force allocations until the Elected Leader confirms receipt through Alirada Payment.
+                    </p>
+                  </div>
+                </div>
+
+                {confirmFundingError && (
+                  <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300">
+                    {confirmFundingError}
+                  </div>
+                )}
+                {confirmFundingSuccess && (
+                  <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                    {confirmFundingSuccess}
+                  </div>
+                )}
+
+                {pendingLevelFundings.length > 0 && (
+                  <div className="divide-y divide-stone-200 dark:divide-stone-800">
+                    {pendingLevelFundings.map((entry) => {
+                      const funderProf = allUsers.find((u) => u.uid === entry.funderUid);
+                      const pendingRef = entry.orderNumber || entry.transactionId;
+                      const isTargetLeader = Boolean(
+                        isElectedLeader && currentUser && entry.leaderUid === currentUser.uid
+                      );
+                      const isConfirming = confirmingFundingId === entry.id;
+                      const createdMs = timestampToMs(entry.createdAt);
+                      return (
+                        <div
+                          key={entry.id}
+                          className="py-3 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <UserBadge
+                                uid={entry.funderUid}
+                                displayName={funderProf?.displayName || entry.funderName}
+                                photoURL={funderProf?.photoURL || entry.funderPhoto}
+                                size="xs"
+                              />
+                              <span className="font-mono text-[11px] text-[#9A740B] dark:text-[#D4AF37] notranslate" translate="no">
+                                Funder UID: {entry.funderAliradaUid || entry.funderUniversalId || 'N/A'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                                PENDING CONFIRMATION
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-stone-500 dark:text-stone-400">
+                              <span>
+                                Ref:{' '}
+                                <strong className="text-stone-800 dark:text-stone-200 select-all notranslate" translate="no">
+                                  {pendingRef}
+                                </strong>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyPendingRef(entry.id, pendingRef)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-stone-200 dark:border-stone-700 text-[10px] hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+                              >
+                                {copiedPendingRefId === entry.id ? (
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                {copiedPendingRefId === entry.id ? 'Copied' : 'Copy Ref'}
+                              </button>
+                              {createdMs > 0 && <span>· {new Date(createdMs).toLocaleString()}</span>}
+                            </div>
+                            {entry.note && (
+                              <p className="text-stone-600 dark:text-stone-300">{entry.note}</p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                            <span className="font-mono font-bold text-sm text-amber-700 dark:text-amber-300 tabular-nums">
+                              {entry.amountPts.toLocaleString()} PTS
+                            </span>
+                            {isTargetLeader && !writesDisabled && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(confirmingFundingId)}
+                                  onClick={() => void handleConfirmPendingFunding(entry)}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  {isConfirming ? 'Opening Alirada...' : 'Confirm Payment via Alirada'}
+                                </button>
+                                {confirmFallbackId === entry.id && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(confirmingFundingId)}
+                                    onClick={() => void handleManualConfirmFallback(entry)}
+                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold text-xs cursor-pointer"
+                                  >
+                                    Complete Ledger Count
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Leader Treasury Ledger Grouped Under Leader Name & Funder Info (Immutable, Verified) */}
             <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -2614,7 +2980,7 @@ export function LevelGovernanceView({
                     Leader Treasury &amp; Funding Ledger ({scopeName})
                   </h3>
                   <p className="text-xs text-stone-500 dark:text-stone-400">
-                    Every completed Alirada Quick-Pay contribution is added automatically under the Leader&apos;s name with the funder&apos;s civic info and official Alirada Receipt / Reference code. Entries are permanent and cannot be voided by anyone.
+                    Counts only Alirada payments confirmed by the Elected Leader through Alirada Payment. Confirmed entries carry permanent Receipt &amp; Verification references and cannot be voided by anyone.
                   </p>
                 </div>
                 <span className="font-mono text-xs font-bold text-[#9A740B] dark:text-[#D4AF37] tabular-nums">
@@ -2625,7 +2991,7 @@ export function LevelGovernanceView({
 
               {treasuryGroups.length === 0 ? (
                 <div className="p-5 rounded-lg border border-dashed border-stone-200 dark:border-stone-800 text-center text-xs text-stone-500 dark:text-stone-400">
-                  No treasury contributions recorded for {scopeName} yet. Elect a Leader and fund their Treasury using Alirada Quick-Pay above.
+                  No confirmed treasury contributions counted for {scopeName} yet. Elect a Leader and send funds via Alirada Quick-Pay above.
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -2660,7 +3026,7 @@ export function LevelGovernanceView({
 
                       {group.entries.length === 0 ? (
                         <div className="text-xs text-stone-500 dark:text-stone-400">
-                          No funders logged under {group.leaderName} yet.
+                          No confirmed funders counted under {group.leaderName} yet.
                         </div>
                       ) : (
                         <div className="divide-y divide-stone-200 dark:divide-stone-800">
@@ -2681,11 +3047,8 @@ export function LevelGovernanceView({
                                       photoURL={funderProf?.photoURL || entry.funderPhoto}
                                       size="xs"
                                     />
-                                    <span className="font-mono text-[11px] text-stone-500 dark:text-stone-400 notranslate" translate="no">
-                                      {entry.funderUniversalId || generateUniversalId(entry.funderUid)}
-                                    </span>
                                     <span className="font-mono text-[11px] text-[#9A740B] dark:text-[#D4AF37] notranslate" translate="no">
-                                      Alirada UID: {entry.funderAliradaUid}
+                                      Alirada UID: {entry.funderAliradaUid || entry.funderUniversalId || 'Not added'}
                                     </span>
                                   </div>
                                   {entry.note && (
@@ -2800,6 +3163,161 @@ export function LevelGovernanceView({
           )}
         </div>
       )}
+
+      {activeTab === 'advice' && (() => {
+        const adviceItems = scopedProposals.filter((p) => p.kind === 'group_advice');
+        const goodAdviceBook = adviceItems
+          .map((p) => ({
+            proposal: p,
+            tally: computeMajorityTally(votes.filter((v) => v.targetKey === `prop_${p.id}`)),
+          }))
+          .filter((item) => item.tally.approve > item.tally.reject && item.tally.approve >= 1);
+
+        return (
+          <div className="space-y-6">
+            {/* Good Advice Book */}
+            <div className="rounded-xl border border-[#D4AF37]/40 bg-white dark:bg-[#131720] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                    <BookOpen className="w-4 h-4" />
+                    <span>Official Good Advice Book ({goodAdviceBook.length})</span>
+                  </div>
+                  <h3 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100">
+                    Good Advice Book — {scopeName}
+                  </h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-400">
+                    Cross-group advice approved by majority vote of {scopeName} members enters this group&apos;s permanent Good Advice Book.
+                  </p>
+                </div>
+              </div>
+
+              {goodAdviceBook.length === 0 ? (
+                <div className="p-5 rounded-lg border border-dashed border-stone-200 dark:border-stone-800 text-center text-xs text-stone-500 dark:text-stone-400">
+                  No advice has reached majority member approval for {scopeName}&apos;s Good Advice Book yet.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {goodAdviceBook.map(({ proposal, tally }) => (
+                    <div
+                      key={`book_${proposal.id}`}
+                      className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-4 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <h4 className="font-cinzel text-sm font-semibold text-stone-900 dark:text-stone-100">
+                          {proposal.title}
+                        </h4>
+                        <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0 tabular-nums">
+                          {tally.approve} Approve · {tally.reject} Reject
+                        </span>
+                      </div>
+                      <p className="text-xs text-stone-700 dark:text-stone-300 whitespace-pre-line break-words">
+                        <LinkifiedText text={proposal.summary} />
+                      </p>
+                      <div className="flex items-center justify-between pt-2 border-t border-emerald-500/20">
+                        <UserBadge
+                          uid={proposal.authorUid}
+                          displayName={proposal.authorName}
+                          photoURL={proposal.authorPhoto}
+                          size="xs"
+                        />
+                        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          Accepted in Good Advice Book
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Public Cross-Group Advice Form (Open to Anybody) */}
+            <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-4">
+              <div className="space-y-1">
+                <h3 className="font-cinzel text-base font-semibold text-stone-900 dark:text-stone-100">
+                  Give Advice to {scopeName} (Open to Any Citizen / Group)
+                </h3>
+                <p className="text-xs text-stone-500 dark:text-stone-400">
+                  Anybody on the platform can submit constructive advice to another group. Members of {scopeName} vote to accept good advice into their Good Advice Book.
+                </p>
+              </div>
+
+              {!currentUser ? (
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  className="px-4 py-2 rounded-lg bg-[#C59B27] text-stone-950 font-semibold text-xs cursor-pointer"
+                >
+                  Sign in with Google to Submit Advice
+                </button>
+              ) : (
+                <form onSubmit={handleSubmitAdvice} className="space-y-3">
+                  <input
+                    type="text"
+                    required
+                    disabled={writesDisabled || adviceBusy}
+                    value={adviceTitle}
+                    onChange={(e) => setAdviceTitle(e.target.value)}
+                    placeholder={`Advice subject for ${scopeName}...`}
+                    maxLength={140}
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                  />
+                  <textarea
+                    rows={3}
+                    required
+                    disabled={writesDisabled || adviceBusy}
+                    value={adviceSummary}
+                    onChange={(e) => setAdviceSummary(e.target.value)}
+                    placeholder="Write constructive advice for this group..."
+                    maxLength={2000}
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100"
+                  />
+                  {adviceNotice && (
+                    <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                      {adviceNotice}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={writesDisabled || adviceBusy}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {adviceBusy ? 'Submitting Advice...' : `Send Advice to ${scopeName}`}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* Advice Voting Queue */}
+            <div className="space-y-3">
+              <h3 className="font-cinzel text-base font-semibold text-stone-900 dark:text-stone-100">
+                Submitted Advice &amp; Group Member Voting ({adviceItems.length})
+              </h3>
+              {adviceItems.length === 0 ? (
+                <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-6 text-center text-xs text-stone-500 dark:text-stone-400">
+                  No advice submitted to {scopeName} yet.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {adviceItems.map((p) => (
+                    <ProposalCard
+                      key={p.id}
+                      proposal={p}
+                      votes={votes}
+                      currentUser={currentUser}
+                      participationHistory={participationHistory}
+                      isUserRestricted={isUserRestricted}
+                      isBlockedGroup={isGroupBlocked}
+                      isGroupMember={isGroupMember}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {activeTab === 'members' && (() => {
         const sortedMembers = [...levelMembers].sort((a, b) => {
@@ -3088,7 +3606,7 @@ export function LevelGovernanceView({
                             {m.displayName}
                           </div>
                           <div className="text-[11px] font-mono text-[#9A740B] dark:text-[#D4AF37] truncate">
-                            {m.universalId || generateUniversalId(m.uid)}
+                            {getDisplayUniversalId(m) || 'Alirada UID not added'}
                           </div>
                           <div className="text-xs text-stone-500 dark:text-stone-400 truncate">
                             {[m.countryName, m.cityName, m.districtName, m.familyName]

@@ -15,7 +15,7 @@ import {
   voteFamilyJoinRequest,
   voteFamilyRemovalRequest,
 } from '../lib/governanceService';
-import { generateUniversalId } from '../lib/universalId';
+import { getDisplayUniversalId } from '../lib/universalId';
 import {
   FamilyJoinRequest,
   FamilyRemovalRequest,
@@ -122,10 +122,11 @@ export function ProfileView({
     );
   }
 
-  const universalId = userProfile.universalId || generateUniversalId(userProfile.uid);
-  const currentAliradaUid = (userProfile.aliradaUid || '').trim();
+  const currentAliradaUid = getDisplayUniversalId(userProfile);
+  const universalId = currentAliradaUid;
 
   const handleCopyUniversalId = async () => {
+    if (!universalId) return;
     try {
       await navigator.clipboard.writeText(universalId);
       setCopiedUniversalId(true);
@@ -583,44 +584,42 @@ export function ProfileView({
             <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
               <div className="flex items-center gap-2">
                 <Fingerprint className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span className="text-stone-500 dark:text-stone-400">Universal ID:</span>
-                <span className="font-mono font-semibold tracking-wider text-[#9A740B] dark:text-[#D4AF37] tabular-nums notranslate" translate="no">
-                  {universalId}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyUniversalId()}
-                  aria-label="Copy Universal ID"
-                  className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] cursor-pointer"
-                >
-                  {copiedUniversalId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                  <span>{copiedUniversalId ? 'Copied' : 'Copy'}</span>
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                <Wallet className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span className="text-stone-500 dark:text-stone-400">Alirada UID:</span>
-                {currentAliradaUid ? (
+                <span className="text-stone-500 dark:text-stone-400">Universal ID (Alirada UID):</span>
+                {universalId ? (
                   <>
-                    <span className="font-mono font-semibold tracking-wider text-stone-800 dark:text-stone-200 tabular-nums notranslate" translate="no">
-                      {currentAliradaUid}
+                    <span className="font-mono font-semibold tracking-wider text-[#9A740B] dark:text-[#D4AF37] tabular-nums notranslate" translate="no">
+                      {universalId}
                     </span>
                     <button
                       type="button"
-                      onClick={() => void handleCopyAliradaUid()}
-                      aria-label="Copy Alirada UID"
+                      onClick={() => void handleCopyUniversalId()}
+                      aria-label="Copy Universal ID"
                       className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] cursor-pointer"
                     >
-                      {copiedAliradaUid ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedAliradaUid ? 'Copied' : 'Copy'}</span>
+                      {copiedUniversalId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedUniversalId ? 'Copied' : 'Copy'}</span>
                     </button>
                   </>
                 ) : (
                   <span className="text-amber-700 dark:text-amber-400 font-medium">
-                    Not added yet (required to pay or get paid)
+                    Not added yet (add your Alirada UID below to activate)
                   </span>
                 )}
               </div>
+              {currentAliradaUid && (
+                <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
+                  <Wallet className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAliradaUid()}
+                    aria-label="Copy Alirada UID"
+                    className="inline-flex items-center gap-1 text-[11px] hover:underline cursor-pointer"
+                  >
+                    {copiedAliradaUid ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedAliradaUid ? 'Copied UID' : 'Ready for Alirada Pay / Receive'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -672,22 +671,24 @@ export function ProfileView({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5">
-                Universal ID (Assigned at Registration)
+                Universal ID (Synced with Your Alirada UID)
               </label>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
-                  value={universalId}
+                  value={aliradaUid.trim() || 'Not set — enter your Alirada UID'}
                   readOnly
                   className="w-full px-3.5 py-2 text-sm font-mono tracking-wider rounded-lg border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-[#0B0D12]/80 text-[#9A740B] dark:text-[#D4AF37] select-all focus:outline-none"
                 />
-                <button
-                  type="button"
-                  onClick={() => void handleCopyUniversalId()}
-                  className="px-3 py-2 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 shrink-0 cursor-pointer"
-                >
-                  {copiedUniversalId ? 'Copied' : 'Copy'}
-                </button>
+                {universalId && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyUniversalId()}
+                    className="px-3 py-2 rounded-lg border border-stone-200 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 shrink-0 cursor-pointer"
+                  >
+                    {copiedUniversalId ? 'Copied' : 'Copy'}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -704,7 +705,7 @@ export function ProfileView({
                 className="w-full px-3.5 py-2 text-sm font-mono tracking-wider rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#0B0D12] text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-[#D4AF37]"
               />
               <p className="mt-1 text-[11px] text-stone-500 dark:text-stone-400">
-                Required to pay candidacy fees, fund leaders, or get paid as a leader via Alirada.
+                Your Alirada UID serves as your Universal ID across Alselm and is required for candidacy fees and leader funding.
               </p>
             </div>
           </div>
@@ -1049,7 +1050,7 @@ export function ProfileView({
                         uid={member.uid}
                         displayName={member.displayName}
                         photoURL={member.photoURL}
-                        subtitle={member.universalId || generateUniversalId(member.uid)}
+                        subtitle={getDisplayUniversalId(member) || 'Alirada UID not set'}
                         size="md"
                       />
                       <span
@@ -1195,7 +1196,10 @@ export function ProfileView({
                       displayName={applicantProfile?.displayName || req.applicantName}
                       photoURL={applicantProfile?.photoURL || req.applicantPhoto}
                       subtitle={
-                        req.applicantUniversalId || generateUniversalId(req.applicantUid)
+                        getDisplayUniversalId(applicantProfile) ||
+                        (req.applicantUniversalId && !req.applicantUniversalId.startsWith('ALS-')
+                          ? req.applicantUniversalId
+                          : 'Alirada UID not set')
                       }
                       size="md"
                     />
@@ -1293,12 +1297,13 @@ export function ProfileView({
                 {myTreasuryEntries.length > 0 && (
                   <div className="space-y-2">
                     <div className="text-[11px] uppercase tracking-wider font-semibold text-stone-500 dark:text-stone-400">
-                      Leader Treasury Transfers (Automatic &amp; Immutable Ledger)
+                      Leader Treasury Transfers (Pending &amp; Confirmed via Alirada)
                     </div>
                     <div className="divide-y divide-stone-200 dark:divide-stone-800 rounded-lg border border-stone-200 dark:border-stone-800 px-3">
                       {myTreasuryEntries.map((entry) => {
                         const iAmReceiver = entry.leaderUid === userProfile.uid;
                         const receiptCode = entry.orderNumber || entry.transactionId;
+                        const isPending = entry.status === 'PENDING';
                         return (
                           <div key={entry.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
                             <div className="space-y-0.5 min-w-0">
@@ -1307,6 +1312,19 @@ export function ProfileView({
                                   {iAmReceiver
                                     ? `Received from ${entry.funderName}`
                                     : `Sent to Leader ${entry.leaderName}`}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                    isPending
+                                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {isPending
+                                    ? iAmReceiver
+                                      ? 'Confirm via Alirada in Departments Treasury'
+                                      : 'Pending Leader Alirada Confirmation'
+                                    : 'Confirmed & Counted in Ledger'}
                                 </span>
                                 <span className="text-xs text-stone-500 dark:text-stone-400">
                                   · {entry.scopeName} ({entry.level})

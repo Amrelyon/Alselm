@@ -22,7 +22,7 @@ import {
   isUserModerationActive,
   submitModerationReport,
 } from '../lib/governanceService';
-import { generateUniversalId } from '../lib/universalId';
+import { getDisplayUniversalId } from '../lib/universalId';
 import {
   AdminDelegateRecord,
   AdminLeadApprovalRecord,
@@ -180,10 +180,11 @@ export function UserProfileModalProvider({
   const profileUid = resolvedUser?.uid || selectedTarget?.uid || '';
   const profileName = resolvedUser?.displayName || selectedTarget?.displayName || 'Alselm Citizen';
   const profilePhoto = resolvedUser?.photoURL || selectedTarget?.photoURL || '';
-  const universalId =
-    resolvedUser?.universalId ||
-    selectedTarget?.universalId ||
-    (profileUid ? generateUniversalId(profileUid) : '');
+  const profileAliradaUid = getDisplayUniversalId(resolvedUser) ||
+    (selectedTarget?.universalId && !selectedTarget.universalId.startsWith('ALS-')
+      ? selectedTarget.universalId
+      : '');
+  const universalId = profileAliradaUid;
 
   const moderationRecord = profileUid
     ? userModerations.find((m) => m.uid === profileUid)
@@ -201,8 +202,6 @@ export function UserProfileModalProvider({
     Boolean(profileUid && electedAdminLeadUid === profileUid && leadApproval?.globalCourtStatus === 'approved');
   const delegateRec = profileUid ? adminDelegates.find((d) => d.uid === profileUid) : undefined;
   const isApprovedDelegate = delegateRec?.globalCourtStatus === 'approved';
-
-  const profileAliradaUid = resolvedUser?.aliradaUid?.trim() || '';
 
   const handleCopyId = async () => {
     if (!universalId) return;
@@ -289,43 +288,44 @@ export function UserProfileModalProvider({
                   </h3>
                   <div className="flex items-center gap-2 text-xs">
                     <Fingerprint className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                    <span
-                      className="font-mono font-semibold text-[#9A740B] dark:text-[#D4AF37] truncate notranslate"
-                      translate="no"
-                    >
-                      {universalId}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyId()}
-                      className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] cursor-pointer shrink-0"
-                    >
-                      {copiedId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedId ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-2 text-xs">
-                    <Wallet className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                    <span className="text-stone-500 dark:text-stone-400 shrink-0">Alirada UID:</span>
-                    {profileAliradaUid ? (
+                    <span className="text-stone-500 dark:text-stone-400 shrink-0">Universal ID (Alirada UID):</span>
+                    {universalId ? (
                       <>
                         <span
-                          className="font-mono font-semibold text-stone-800 dark:text-stone-200 truncate notranslate"
+                          className="font-mono font-semibold text-[#9A740B] dark:text-[#D4AF37] truncate notranslate"
                           translate="no"
                         >
-                          {profileAliradaUid}
+                          {universalId}
                         </span>
                         <button
                           type="button"
-                          onClick={() => void handleCopyAliradaUid()}
+                          onClick={() => void handleCopyId()}
                           className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-[#9A740B] dark:hover:text-[#D4AF37] cursor-pointer shrink-0"
                         >
-                          {copiedAliradaUid ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                          <span>{copiedAliradaUid ? 'Copied' : 'Copy'}</span>
+                          {copiedId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedId ? 'Copied' : 'Copy'}</span>
                         </button>
                       </>
                     ) : (
-                      <span className="text-stone-500 dark:text-stone-400">Not added yet</span>
+                      <span className="text-amber-700 dark:text-amber-400 font-medium">
+                        Alirada UID not added yet
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <Wallet className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                    <span className="text-stone-500 dark:text-stone-400 shrink-0">Alirada Payments:</span>
+                    {profileAliradaUid ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyAliradaUid()}
+                        className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium hover:underline cursor-pointer shrink-0"
+                      >
+                        {copiedAliradaUid ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedAliradaUid ? 'Copied UID' : 'Verified for Pay / Receive'}</span>
+                      </button>
+                    ) : (
+                      <span className="text-stone-500 dark:text-stone-400">Required to pay or get paid</span>
                     )}
                   </div>
                 </div>

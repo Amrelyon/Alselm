@@ -11,8 +11,10 @@ import {
   Globe,
   History,
   Lock,
+  MessageSquare,
   Pencil,
   Search,
+  Send,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -20,6 +22,8 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Volume2,
+  VolumeX,
   Vote,
   XCircle,
 } from 'lucide-react';
@@ -29,18 +33,21 @@ import {
   editCandidateWithHistory,
   isUserModerationActive,
   registerCandidate,
+  replyAdminContactMessage,
   reviewAdminDelegateByGlobalCourt,
   reviewAdminLeadByGlobalCourt,
   saveAliradaPaymentConfig,
   setGroupBlockStatus,
+  setUserContactMuteStatus,
   setUserModerationStatus,
   submitAdminLeadForGlobalCourt,
   syncGlobalCourtSeat,
   updateModerationReportStatus,
 } from '../lib/governanceService';
 import { ALIRADA_QUICKPAY_CONFIG } from '../lib/alirada';
-import { generateUniversalId } from '../lib/universalId';
+import { getDisplayUniversalId } from '../lib/universalId';
 import {
+  AdminContactMessage,
   AdminDelegateRecord,
   AdminDelegateTask,
   AdminLeadApprovalRecord,
@@ -87,11 +94,12 @@ interface AdminPanelViewProps {
   } | null;
   hasSyncedGlobalCourtSeat: boolean;
   participationHistory?: ParticipationHistoryEntry[];
+  adminMessages?: AdminContactMessage[];
   isUserRestricted?: boolean;
   onSignIn: () => void;
 }
 
-type AdminTab = 'reports' | 'groups' | 'payments' | 'election' | 'global_court';
+type AdminTab = 'reports' | 'groups' | 'contacts' | 'payments' | 'election' | 'global_court';
 
 const TASK_LABELS: Record<AdminDelegateTask, string> = {
   moderate_users: 'Moderate & Freeze/Block Users',
@@ -126,12 +134,14 @@ export function AdminPanelView({
   myGlobalCourtProof,
   hasSyncedGlobalCourtSeat,
   participationHistory = [],
+  adminMessages = [],
   isUserRestricted = false,
   onSignIn,
 }: AdminPanelViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('reports');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [contactReplies, setContactReplies] = useState<Record<string, string>>({});
 
   // Reports & User Moderation state
   const [reportFilter, setReportFilter] = useState<'all' | 'open' | 'resolved' | 'dismissed'>('open');
@@ -263,6 +273,49 @@ export function AdminPanelView({
       );
     } catch (err) {
       showNotice('error', err instanceof Error ? err.message : 'Unable to update user moderation.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMuteToggle = async (targetUid: string, targetName: string, currentlyMuted: boolean) => {
+    if (!currentUser || !canModerateUsers || busy) return;
+    setBusy(true);
+    try {
+      await setUserContactMuteStatus({
+        targetUid,
+        targetName,
+        muted: !currentlyMuted,
+        actor: currentUser,
+      });
+      showNotice(
+        'success',
+        !currentlyMuted
+          ? `${targetName} has been muted from contacting Admin.`
+          : `${targetName} has been unmuted for Admin contact.`
+      );
+    } catch (err) {
+      showNotice('error', err instanceof Error ? err.message : 'Failed to update mute status.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendContactReply = async (msg: AdminContactMessage) => {
+    if (!currentUser || !canModerateUsers || busy) return;
+    const text = (contactReplies[msg.id] || '').trim();
+    if (!text) return;
+    setBusy(true);
+    try {
+      await replyAdminContactMessage({
+        contactMessage: msg,
+        reply: text,
+        actor: currentUser,
+      });
+      setContactReplies((prev) => ({ ...prev, [msg.id]: '' }));
+      showNotice('success', `Sent Admin reply to ${msg.senderName}.`);
+    } catch (err) {
+      showNotice('error', err instanceof Error ? err.message : 'Failed to reply to contact message.');
     } finally {
       setBusy(false);
     }
@@ -417,7 +470,7 @@ export function AdminPanelView({
     const q = userSearch.trim().toLowerCase();
     return (
       u.displayName.toLowerCase().includes(q) ||
-      (u.universalId || generateUniversalId(u.uid)).toLowerCase().includes(q)
+      (getDisplayUniversalId(u) || '').toLowerCase().includes(q)
     );
   });
 
@@ -488,6 +541,11 @@ export function AdminPanelView({
       id: 'groups',
       label: 'Block / Unblock Groups',
       badge: blockedGroups.filter((b) => b.blocked).length || undefined,
+    },
+    {
+      id: 'contacts',
+      label: 'Blocked Contacts & Mute',
+      badge: adminMessages.filter((m) => m.status === 'open').length || undefined,
     },
     { id: 'payments', label: 'Alirada SDK Settings' },
     { id: 'election', label: 'Admin Election & Delegates' },
@@ -667,7 +725,7 @@ export function AdminPanelView({
                   <option value="">Choose citizen...</option>
                   {filteredUsers.map((u) => (
                     <option key={u.uid} value={u.uid}>
-                      {u.displayName} ({u.universalId || generateUniversalId(u.uid)})
+                      {u.displayName} ({getDisplayUniversalId(u) || 'No Alirada UID'})
                     </option>
                   ))}
                 </select>
@@ -733,7 +791,7 @@ export function AdminPanelView({
                   uid={selectedModUser.uid}
                   displayName={selectedModUser.displayName}
                   photoURL={selectedModUser.photoURL}
-                  subtitle={selectedModUser.universalId || generateUniversalId(selectedModUser.uid)}
+                  subtitle={getDisplayUniversalId(selectedModUser) || 'Alirada UID not added'}
                   size="md"
                 />
                 <div className="flex flex-wrap gap-2">
@@ -776,6 +834,40 @@ export function AdminPanelView({
                     <Unlock className="w-3.5 h-3.5" />
                     Unblock / Unfreeze
                   </button>
+                  {(() => {
+                    const modRec = userModerations.find((m) => m.uid === selectedModUser.uid);
+                    const isMuted = Boolean(modRec?.contactMuted);
+                    return (
+                      <button
+                        type="button"
+                        disabled={!canModerateUsers || busy}
+                        onClick={() =>
+                          void handleMuteToggle(
+                            selectedModUser.uid,
+                            selectedModUser.displayName,
+                            isMuted
+                          )
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 ${
+                          isMuted
+                            ? 'border border-amber-500/40 text-amber-700 dark:text-amber-300'
+                            : 'border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300'
+                        }`}
+                      >
+                        {isMuted ? (
+                          <>
+                            <Volume2 className="w-3.5 h-3.5" />
+                            Unmute Contact
+                          </>
+                        ) : (
+                          <>
+                            <VolumeX className="w-3.5 h-3.5" />
+                            Mute Contact
+                          </>
+                        )}
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -1136,6 +1228,146 @@ export function AdminPanelView({
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* TAB: BLOCKED USER CONTACTS & MUTE */}
+      {activeTab === 'contacts' && (
+        <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131720] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#9A740B] dark:text-[#D4AF37]">
+                <MessageSquare className="w-4 h-4" />
+                <span>Suspended Citizens &amp; Blocked Groups Contact Inbox</span>
+              </div>
+              <h2 className="font-cinzel text-lg font-semibold text-stone-900 dark:text-stone-100 mt-0.5">
+                Blocked Contacts &amp; Mute Control ({adminMessages.length})
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-stone-400">
+                Blocked citizens or members of blocked Countries, Cities, Districts, Families, or Entities cannot view or access the platform except contacting Admin here. Reply or mute abusive accounts.
+              </p>
+            </div>
+          </div>
+
+          {adminMessages.length === 0 ? (
+            <div className="p-6 text-center text-xs text-stone-500 dark:text-stone-400 border border-dashed border-stone-200 dark:border-stone-800 rounded-xl">
+              No messages from blocked users or blocked group members yet.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {adminMessages.map((msg) => {
+                const modRec = userModerations.find((m) => m.uid === msg.senderUid);
+                const isMuted = Boolean(modRec?.contactMuted);
+                const senderProfile = allUsers.find((u) => u.uid === msg.senderUid);
+                return (
+                  <div
+                    key={msg.id}
+                    className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50 dark:bg-[#0B0D12] p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <UserBadge
+                            uid={msg.senderUid}
+                            displayName={senderProfile?.displayName || msg.senderName}
+                            photoURL={senderProfile?.photoURL || msg.senderPhoto}
+                            subtitle={msg.senderAliradaUid || getDisplayUniversalId(senderProfile) || 'No Alirada UID'}
+                            size="sm"
+                          />
+                          <span className="px-2 py-0.5 rounded bg-red-500/15 text-red-700 dark:text-red-300 text-[10px] font-semibold uppercase">
+                            {msg.lockoutSource}: {msg.lockoutScopeName}
+                          </span>
+                          {isMuted && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold uppercase">
+                              MUTED
+                            </span>
+                          )}
+                          <span className="text-[11px] font-mono text-stone-500 uppercase">
+                            {msg.status}
+                          </span>
+                        </div>
+                        {msg.blockReason && (
+                          <div className="text-[11px] text-stone-500 dark:text-stone-400">
+                            Block Reason: {msg.blockReason}
+                          </div>
+                        )}
+                      </div>
+
+                      {canModerateUsers && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleMuteToggle(
+                              msg.senderUid,
+                              senderProfile?.displayName || msg.senderName,
+                              isMuted
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                            isMuted
+                              ? 'border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+                              : 'bg-amber-600 hover:bg-amber-500 text-white'
+                          }`}
+                        >
+                          {isMuted ? (
+                            <>
+                              <Volume2 className="w-3.5 h-3.5" />
+                              Unmute User
+                            </>
+                          ) : (
+                            <>
+                              <VolumeX className="w-3.5 h-3.5" />
+                              Mute User
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-xs sm:text-sm text-stone-800 dark:text-stone-200 bg-white dark:bg-[#131720] p-3 rounded-lg border border-stone-200 dark:border-stone-800 whitespace-pre-line break-words">
+                      {msg.message}
+                    </p>
+
+                    {msg.adminReply && (
+                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs space-y-1">
+                        <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                          Admin Reply ({msg.repliedByName || 'Admin'})
+                        </div>
+                        <p className="text-stone-700 dark:text-stone-200 whitespace-pre-line">
+                          {msg.adminReply}
+                        </p>
+                      </div>
+                    )}
+
+                    {canModerateUsers && (
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={contactReplies[msg.id] || ''}
+                          onChange={(e) =>
+                            setContactReplies((prev) => ({ ...prev, [msg.id]: e.target.value }))
+                          }
+                          placeholder={`Reply to ${msg.senderName}...`}
+                          maxLength={1500}
+                          className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-[#131720] text-stone-900 dark:text-stone-100"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy || !(contactReplies[msg.id] || '').trim()}
+                          onClick={() => void handleSendContactReply(msg)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#C59B27] hover:bg-[#D4AF37] text-stone-950 font-semibold text-xs cursor-pointer disabled:opacity-40"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          Send Reply
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1571,7 +1803,7 @@ export function AdminPanelView({
                         .filter((u) => u.uid !== currentUser?.uid)
                         .map((u) => (
                           <option key={u.uid} value={u.uid}>
-                            {u.displayName} ({u.universalId || generateUniversalId(u.uid)})
+                            {u.displayName} ({getDisplayUniversalId(u) || 'No Alirada UID'})
                           </option>
                         ))}
                     </select>

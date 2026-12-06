@@ -11,6 +11,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AdminContactMessage,
   AdminDelegateRecord,
   AdminDelegateTask,
   AdminLeadApprovalRecord,
@@ -18,6 +19,7 @@ import {
   BlockedGroupRecord,
   Candidate,
   CivicEntity,
+  CommandType,
   DepartmentName,
   EntityMembership,
   FamilyJoinRequest,
@@ -40,6 +42,7 @@ import {
   Proposal,
   ProposalComment,
   ProposalKind,
+  ReportTarget,
   TreasuryFunding,
   UserModerationRecord,
   UserProfile,
@@ -48,7 +51,7 @@ import {
 } from '../types/governance';
 import { db, handleFirestoreError, OperationType, safeExternalUrl } from './firebase';
 import { fallbackBoundsForLevel, normalizeBoundsLiteral } from './geoUtils';
-import { generateUniversalId } from './universalId';
+import { getDisplayUniversalId } from './universalId';
 
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -103,30 +106,35 @@ export async function ensureUserProfile(firebaseUser: {
   const userRef = doc(db, 'users', firebaseUser.uid);
   const privateRef = doc(db, 'users', firebaseUser.uid, 'private', 'account');
 
-  const universalId = generateUniversalId(firebaseUser.uid);
-
   try {
     const snap = await getDoc(userRef);
     if (snap.exists()) {
       const data = snap.data() as UserProfile;
-      // Backfill Universal ID or refresh activity timestamp if missing/stale (>15 min)
       const nowMs = Date.now();
-      const missingUniversal = !data.universalId;
+      const aliradaUid = data.aliradaUid?.trim() || '';
+      const needsUniversalSync =
+        Boolean(aliradaUid) && data.universalId?.trim() !== aliradaUid;
+      const clearLegacyUniversal =
+        !aliradaUid && Boolean(data.universalId?.startsWith('ALS-'));
       const staleActivity = !data.lastActiveMs || nowMs - data.lastActiveMs > 15 * 60_000;
-      if (missingUniversal || staleActivity) {
+
+      if (needsUniversalSync || clearLegacyUniversal || staleActivity) {
         try {
           const patch: Record<string, unknown> = {
             lastActiveMs: nowMs,
             updatedAt: serverTimestamp(),
           };
-          if (missingUniversal) {
-            patch.universalId = universalId;
-            data.universalId = universalId;
+          if (needsUniversalSync) {
+            patch.universalId = aliradaUid.slice(0, 64);
+            data.universalId = aliradaUid.slice(0, 64);
+          } else if (clearLegacyUniversal) {
+            patch.universalId = '';
+            data.universalId = '';
           }
           data.lastActiveMs = nowMs;
           await updateDoc(userRef, patch);
         } catch {
-          if (missingUniversal) data.universalId = universalId;
+          if (needsUniversalSync) data.universalId = aliradaUid.slice(0, 64);
         }
       }
       // Ensure private PII doc exists
@@ -149,7 +157,6 @@ export async function ensureUserProfile(firebaseUser: {
     const nowMs = Date.now();
     const newProfile: Record<string, unknown> = {
       uid: firebaseUser.uid,
-      universalId,
       displayName: (firebaseUser.displayName || 'Citizen').slice(0, 120),
       bio: '',
       lastActiveMs: nowMs,
@@ -173,7 +180,6 @@ export async function ensureUserProfile(firebaseUser: {
     const createdSnap = await getDoc(userRef);
     return (createdSnap.data() as UserProfile) || {
       uid: firebaseUser.uid,
-      universalId,
       displayName: (firebaseUser.displayName || 'Citizen').slice(0, 120),
       photoURL: firebaseUser.photoURL || '',
       bio: '',
@@ -236,7 +242,11 @@ export async function updateUserProfile(
   if (updates.districtName !== undefined) payload.districtName = updates.districtName.slice(0, 120);
   if (updates.familyId !== undefined) payload.familyId = updates.familyId.slice(0, 128);
   if (updates.familyName !== undefined) payload.familyName = updates.familyName.slice(0, 120);
-  if (updates.aliradaUid !== undefined) payload.aliradaUid = updates.aliradaUid.trim().slice(0, 64);
+  if (updates.aliradaUid !== undefined) {
+    const cleanedAlirada = updates.aliradaUid.trim().slice(0, 64);
+    payload.aliradaUid = cleanedAlirada;
+    payload.universalId = cleanedAlirada;
+  }
 
   try {
     await updateDoc(userRef, payload);
@@ -253,6 +263,7 @@ export async function saveMyAliradaUid(uid: string, aliradaUid: string): Promise
   try {
     await updateDoc(doc(db, 'users', uid), {
       aliradaUid: cleaned,
+      universalId: cleaned,
       lastActiveMs: Date.now(),
       updatedAt: serverTimestamp(),
     });
@@ -967,12 +978,13 @@ export async function recordLeaderTreasuryFunding(params: {
   orderNumber?: string;
   triggerSource?: string;
   serviceType?: string;
+  aliradaStatus?: string;
   clientInfoSummary?: string;
   note?: string;
   existingLevelFundings?: TreasuryFunding[];
 }): Promise<TreasuryFunding> {
   const cleanAmount = Math.max(1, Math.min(1000000, Math.round(Number(params.amountPts) || 1)));
-  const cleanFunderAliradaUid = (params.funderAliradaUid || params.funder.aliradaUid || '')
+  const cleanFunderAliradaUid = (params.funderAliradaUid || getDisplayUniversalId(params.funder))
     .trim()
     .slice(0, 64);
   if (!cleanFunderAliradaUid) {
@@ -1011,16 +1023,14 @@ export async function recordLeaderTreasuryFunding(params: {
     funderUid: params.funder.uid,
     funderName: params.funder.displayName.slice(0, 120),
     funderAliradaUid: cleanFunderAliradaUid,
-    funderUniversalId: (params.funder.universalId || generateUniversalId(params.funder.uid)).slice(
-      0,
-      32
-    ),
+    funderUniversalId: cleanFunderAliradaUid,
     amountPts: cleanAmount,
     currency: 'PTS',
     widgetCode: params.widgetCode.trim().slice(0, 64),
     transactionId: cleanTxId,
     orderNumber: cleanOrderNum,
-    status: 'COMPLETED',
+    aliradaStatus: (params.aliradaStatus || 'Pending Confirmation').trim().slice(0, 64),
+    status: 'PENDING',
     createdAt: serverTimestamp(),
   };
   if (params.leaderPhoto) fundingPayload.leaderPhoto = params.leaderPhoto.slice(0, 1000);
@@ -1042,7 +1052,7 @@ export async function recordLeaderTreasuryFunding(params: {
   const batch = writeBatch(db);
   batch.set(ref, fundingPayload);
 
-  // Automatically notify the Leader with the official Receipt / Reference Code in the ledger
+  // Notify the elected Leader so they can confirm the incoming transfer through Alirada Payment
   if (params.leaderUid && params.leaderUid !== params.funder.uid) {
     const notifId = makeId('notif');
     batch.set(doc(db, 'notifications', notifId), {
@@ -1050,9 +1060,9 @@ export async function recordLeaderTreasuryFunding(params: {
       recipientUid: params.leaderUid,
       senderUid: params.funder.uid,
       senderName: params.funder.displayName.slice(0, 120),
-      type: 'treasury_payment_received',
-      title: `Treasury Payment Received (${cleanAmount.toLocaleString()} PTS)`,
-      message: `${params.funder.displayName} (Alirada UID: ${cleanFunderAliradaUid}) funded ${cleanAmount.toLocaleString()} PTS for ${params.scopeName}. Receipt / Ref: ${cleanOrderNum}.`,
+      type: 'treasury_payment_pending',
+      title: `Confirm Incoming Alirada Funding (${cleanAmount.toLocaleString()} PTS)`,
+      message: `${params.funder.displayName} (Alirada UID: ${cleanFunderAliradaUid}) sent ${cleanAmount.toLocaleString()} PTS for ${params.scopeName}. Ref: ${cleanOrderNum}. Open Departments Treasury to confirm it via Alirada Payment so it is counted in the ledger.`,
       level: params.level,
       scopeId: params.scopeId.slice(0, 128),
       read: false,
@@ -1071,6 +1081,72 @@ export async function recordLeaderTreasuryFunding(params: {
   }
 }
 
+export async function confirmLeaderTreasuryFunding(params: {
+  funding: TreasuryFunding;
+  leader: UserProfile;
+  confirmRef?: string;
+  aliradaStatus?: string;
+}): Promise<TreasuryFunding> {
+  if (params.funding.leaderUid !== params.leader.uid) {
+    throw new Error('Only the elected leader receiving this payment can confirm it.');
+  }
+  if (params.funding.status === 'COMPLETED') {
+    return params.funding;
+  }
+
+  const ref = doc(db, 'treasuryFundings', params.funding.id);
+  const cleanConfirmRef = (
+    params.confirmRef?.trim() ||
+    params.funding.orderNumber ||
+    params.funding.transactionId
+  ).slice(0, 128);
+  const cleanAliradaStatus = (params.aliradaStatus?.trim() || 'Confirmed').slice(0, 64);
+
+  const batch = writeBatch(db);
+  batch.update(ref, {
+    status: 'COMPLETED',
+    confirmedByUid: params.leader.uid,
+    confirmedByName: params.leader.displayName.slice(0, 120),
+    aliradaConfirmRef: cleanConfirmRef,
+    aliradaStatus: cleanAliradaStatus,
+    confirmedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (params.funding.funderUid && params.funding.funderUid !== params.leader.uid) {
+    const notifId = makeId('notif');
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      recipientUid: params.funding.funderUid,
+      senderUid: params.leader.uid,
+      senderName: params.leader.displayName.slice(0, 120),
+      type: 'treasury_payment_confirmed',
+      title: `Alirada Funding Confirmed (${params.funding.amountPts.toLocaleString()} PTS)`,
+      message: `${params.leader.displayName} confirmed your ${params.funding.amountPts.toLocaleString()} PTS transfer (${cleanConfirmRef}) via Alirada Payment. It is now counted in the ${params.funding.scopeName} ledger.`,
+      level: params.funding.level,
+      scopeId: params.funding.scopeId.slice(0, 128),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+    return {
+      ...params.funding,
+      status: 'COMPLETED',
+      confirmedByUid: params.leader.uid,
+      confirmedByName: params.leader.displayName.slice(0, 120),
+      aliradaConfirmRef: cleanConfirmRef,
+      aliradaStatus: cleanAliradaStatus,
+      confirmedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `treasuryFundings/${params.funding.id}`);
+  }
+}
+
 export async function createProposal(params: {
   kind: ProposalKind;
   level: GovernanceLevel;
@@ -1078,6 +1154,8 @@ export async function createProposal(params: {
   scopeName: string;
   department?: DepartmentName;
   entityId?: string;
+  commandType?: CommandType;
+  reportTarget?: ReportTarget;
   title: string;
   summary: string;
   steps: GuideStep[];
@@ -1119,6 +1197,8 @@ export async function createProposal(params: {
   };
   if (params.department) proposalPayload.department = params.department;
   if (params.entityId) proposalPayload.entityId = params.entityId.slice(0, 128);
+  if (params.commandType) proposalPayload.commandType = params.commandType;
+  if (params.reportTarget) proposalPayload.reportTarget = params.reportTarget;
   if (params.author.photoURL) proposalPayload.authorPhoto = params.author.photoURL.slice(0, 1000);
 
   batch.set(doc(db, 'proposals', id), proposalPayload);
@@ -1128,7 +1208,18 @@ export async function createProposal(params: {
       ? 'court_tag'
       : params.kind === 'report' || params.kind === 'force_report'
       ? 'report_tag'
+      : params.kind === 'group_advice'
+      ? 'advice_submitted'
       : 'command_tag';
+
+  const notifHeading =
+    params.kind === 'group_advice'
+      ? `New Advice for ${params.scopeName}`
+      : params.reportTarget === 'higher_court'
+      ? `Higher-Level Court Report from ${params.scopeName}`
+      : params.commandType === 'higher_court'
+      ? `Higher-Level Court Command for ${params.scopeName}`
+      : `Tagged in ${params.level.toUpperCase()} ${params.kind.replace('_', ' ')}`;
 
   for (const tagged of params.taggedUsers.slice(0, 20)) {
     if (tagged.uid === params.author.uid) continue;
@@ -1139,11 +1230,12 @@ export async function createProposal(params: {
       senderUid: params.author.uid,
       senderName: params.author.displayName.slice(0, 120),
       type: notifType,
-      title: `Tagged in ${params.level.toUpperCase()} ${params.kind.replace('_', ' ')}`,
-      message: `${params.author.displayName} tagged you in "${params.title.trim().slice(0, 100)}". Respond directly in the dialog.`,
+      title: notifHeading,
+      message: `${params.author.displayName} posted "${params.title.trim().slice(0, 100)}" in ${params.scopeName}.`,
       level: params.level,
       scopeId: params.scopeId.slice(0, 128),
       proposalId: id,
+      ...(params.entityId ? { entityId: params.entityId.slice(0, 128) } : {}),
       read: false,
       createdAt: serverTimestamp(),
     });
@@ -1767,8 +1859,8 @@ export async function requestJoinFamily(params: {
     if (params.applicant.photoURL) {
       payload.applicantPhoto = params.applicant.photoURL.slice(0, 1000);
     }
-    if (params.applicant.universalId) {
-      payload.applicantUniversalId = params.applicant.universalId.slice(0, 32);
+    if (params.applicant.universalId || params.applicant.aliradaUid) {
+      payload.applicantUniversalId = getDisplayUniversalId(params.applicant).slice(0, 64);
     }
 
     if (snap.exists()) {
@@ -1779,7 +1871,9 @@ export async function requestJoinFamily(params: {
         totalMembersAtAction: trackedMemberCount,
         applicantName: params.applicant.displayName.slice(0, 120),
         ...(params.applicant.photoURL ? { applicantPhoto: params.applicant.photoURL.slice(0, 1000) } : {}),
-        ...(params.applicant.universalId ? { applicantUniversalId: params.applicant.universalId.slice(0, 32) } : {}),
+        ...(getDisplayUniversalId(params.applicant)
+          ? { applicantUniversalId: getDisplayUniversalId(params.applicant).slice(0, 64) }
+          : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1945,8 +2039,8 @@ export async function requestRemoveFamilyMember(params: {
     if (params.targetMember.photoURL) {
       baseFields.targetPhoto = params.targetMember.photoURL.slice(0, 1000);
     }
-    if (params.targetMember.universalId) {
-      baseFields.targetUniversalId = params.targetMember.universalId.slice(0, 32);
+    if (getDisplayUniversalId(params.targetMember)) {
+      baseFields.targetUniversalId = getDisplayUniversalId(params.targetMember).slice(0, 64);
     }
     if (params.reason?.trim()) {
       baseFields.reason = params.reason.trim().slice(0, 500);
@@ -1965,8 +2059,8 @@ export async function requestRemoveFamilyMember(params: {
         ...(params.targetMember.photoURL
           ? { targetPhoto: params.targetMember.photoURL.slice(0, 1000) }
           : {}),
-        ...(params.targetMember.universalId
-          ? { targetUniversalId: params.targetMember.universalId.slice(0, 32) }
+        ...(getDisplayUniversalId(params.targetMember)
+          ? { targetUniversalId: getDisplayUniversalId(params.targetMember).slice(0, 64) }
           : {}),
         updatedAt: serverTimestamp(),
       });
@@ -2325,7 +2419,9 @@ export async function submitAdminLeadForGlobalCourt(params: {
       updatedAt: serverTimestamp(),
     };
     if (params.user.photoURL) payload.photoURL = params.user.photoURL.slice(0, 1000);
-    if (params.user.universalId) payload.universalId = params.user.universalId.slice(0, 32);
+    if (getDisplayUniversalId(params.user)) {
+      payload.universalId = getDisplayUniversalId(params.user).slice(0, 64);
+    }
     if (params.candidateId) payload.candidateId = params.candidateId.slice(0, 260);
 
     if (snap.exists()) {
@@ -2364,8 +2460,8 @@ export async function delegateAdminTasks(params: {
       updatedAt: serverTimestamp(),
     };
     if (params.targetUser.photoURL) payload.photoURL = params.targetUser.photoURL.slice(0, 1000);
-    if (params.targetUser.universalId) {
-      payload.universalId = params.targetUser.universalId.slice(0, 32);
+    if (getDisplayUniversalId(params.targetUser)) {
+      payload.universalId = getDisplayUniversalId(params.targetUser).slice(0, 64);
     }
     if (params.approveImmediately) {
       payload.reviewedByUid = params.actor.uid;
@@ -2426,8 +2522,8 @@ export async function reviewAdminLeadByGlobalCourt(params: {
       updatedAt: serverTimestamp(),
     };
     if (params.targetUser.photoURL) fields.photoURL = params.targetUser.photoURL.slice(0, 1000);
-    if (params.targetUser.universalId) {
-      fields.universalId = params.targetUser.universalId.slice(0, 32);
+    if (getDisplayUniversalId(params.targetUser)) {
+      fields.universalId = getDisplayUniversalId(params.targetUser).slice(0, 64);
     }
     if (params.candidateId) fields.candidateId = params.candidateId.slice(0, 260);
     if (params.note !== undefined) fields.reviewNote = params.note.trim().slice(0, 500);
@@ -2554,3 +2650,341 @@ export async function syncGlobalCourtSeat(params: {
     // Non-blocking if election proof is pending
   }
 }
+
+export function findElectedLeaderCandidate(
+  level: GovernanceLevel,
+  scopeId: string,
+  candidates: Candidate[],
+  votes: VoteRecord[]
+): Candidate | null {
+  const scopeCandidates = candidates.filter(
+    (c) => c.targetType === 'level_leader' && c.level === level && c.scopeId === scopeId
+  );
+  if (scopeCandidates.length === 0) return null;
+
+  const electionVotes = votes.filter(
+    (v) => v.targetKey === `elec_${level}_${scopeId}`
+  );
+  const voteCounts = new Map<string, number>();
+  for (const v of electionVotes) {
+    voteCounts.set(v.choice, (voteCounts.get(v.choice) || 0) + 1);
+  }
+
+  let best: Candidate | null = null;
+  let bestVotes = 0;
+  for (const cand of scopeCandidates) {
+    const count = voteCounts.get(cand.uid) || 0;
+    if (count > bestVotes) {
+      bestVotes = count;
+      best = cand;
+    }
+  }
+  return bestVotes > 0 ? best : null;
+}
+
+export function isMemberOfGovernanceGroup(params: {
+  user: UserProfile | null;
+  level: GovernanceLevel;
+  scopeId: string;
+  entity?: CivicEntity | null;
+  entityMembers?: EntityMembership[];
+}): boolean {
+  const { user, level, scopeId, entity, entityMembers = [] } = params;
+  if (!user) return false;
+  if (entity) {
+    if (entity.createdBy === user.uid || entity.leaderUid === user.uid) return true;
+    return entityMembers.some(
+      (m) => m.entityId === entity.id && m.uid === user.uid && m.status === 'approved'
+    );
+  }
+  if (level === 'global') return true;
+  if (level === 'national') return user.countryId === scopeId;
+  if (level === 'city') return user.cityId === scopeId;
+  if (level === 'district') return user.districtId === scopeId;
+  return user.familyId === scopeId;
+}
+
+export function getParentGovernanceTarget(
+  level: GovernanceLevel,
+  scopeId: string,
+  jurisdictions: Jurisdiction[]
+): { level: GovernanceLevel; scopeId: string; scopeName: string } | null {
+  if (level === 'global') return null;
+  if (level === 'national') {
+    return { level: 'global', scopeId: 'global', scopeName: 'Global Commons' };
+  }
+  const current = jurisdictions.find((j) => j.id === scopeId);
+  if (!current || !current.parentId) return null;
+  if (current.parentId === 'global') {
+    return { level: 'global', scopeId: 'global', scopeName: 'Global Commons' };
+  }
+  const parent = jurisdictions.find((j) => j.id === current.parentId);
+  if (!parent) return null;
+  return {
+    level: parent.level,
+    scopeId: parent.id,
+    scopeName: parent.name,
+  };
+}
+
+export function isHigherCourtAuthorityForGroup(params: {
+  user: UserProfile | null;
+  level: GovernanceLevel;
+  scopeId: string;
+  jurisdictions: Jurisdiction[];
+  candidates: Candidate[];
+  votes: VoteRecord[];
+  globalCourtSeats?: GlobalCourtSeatRecord[];
+}): {
+  authorized: boolean;
+  issuingLevel?: GovernanceLevel;
+  issuingScopeId?: string;
+  issuingScopeName?: string;
+} {
+  const { user, level, scopeId, jurisdictions, candidates, votes, globalCourtSeats = [] } = params;
+  if (!user || level === 'global') {
+    return { authorized: false };
+  }
+
+  // Global Court Seat holders (elected National / Global Leaders) represent the Global Court
+  if (globalCourtSeats.some((s) => s.uid === user.uid)) {
+    return {
+      authorized: true,
+      issuingLevel: 'global',
+      issuingScopeId: 'global',
+      issuingScopeName: 'Global Court',
+    };
+  }
+
+  let cursorLevel: GovernanceLevel = level;
+  let cursorScope = scopeId;
+  for (let i = 0; i < 4; i++) {
+    const parent = getParentGovernanceTarget(cursorLevel, cursorScope, jurisdictions);
+    if (!parent) break;
+    const parentLeader = findElectedLeaderCandidate(
+      parent.level,
+      parent.scopeId,
+      candidates,
+      votes
+    );
+    if (parentLeader?.uid === user.uid) {
+      return {
+        authorized: true,
+        issuingLevel: parent.level,
+        issuingScopeId: parent.scopeId,
+        issuingScopeName: `${parent.scopeName} Court`,
+      };
+    }
+    cursorLevel = parent.level;
+    cursorScope = parent.scopeId;
+  }
+
+  return { authorized: false };
+}
+
+export interface EffectiveUserLockout {
+  locked: boolean;
+  source?: 'user' | 'group' | 'country' | 'city' | 'district' | 'family';
+  scopeId?: string;
+  scopeName?: string;
+  reason?: string;
+  contactMuted: boolean;
+}
+
+export function getEffectiveUserLockout(params: {
+  user: UserProfile | null;
+  userModerations: UserModerationRecord[];
+  blockedGroups: BlockedGroupRecord[];
+  entityMembers: EntityMembership[];
+  entities: CivicEntity[];
+  exemptAdmin?: boolean;
+}): EffectiveUserLockout {
+  const {
+    user,
+    userModerations,
+    blockedGroups,
+    entityMembers,
+    entities,
+    exemptAdmin = false,
+  } = params;
+  if (!user) {
+    return { locked: false, contactMuted: false };
+  }
+
+  const modRecord = userModerations.find((m) => m.uid === user.uid);
+  const contactMuted = Boolean(modRecord?.contactMuted);
+
+  if (exemptAdmin) {
+    return { locked: false, contactMuted };
+  }
+
+  if (modRecord?.status === 'blocked') {
+    return {
+      locked: true,
+      source: 'user',
+      scopeId: user.uid,
+      scopeName: user.displayName,
+      reason: modRecord.reason || 'Your account was blocked by Admin.',
+      contactMuted,
+    };
+  }
+
+  const activeBlockedMap = new Map<string, BlockedGroupRecord>();
+  for (const bg of blockedGroups) {
+    if (bg.blocked) activeBlockedMap.set(bg.id, bg);
+  }
+
+  const homeChecks: Array<{
+    source: 'country' | 'city' | 'district' | 'family';
+    id?: string;
+    name?: string;
+  }> = [
+    { source: 'country', id: user.countryId, name: user.countryName },
+    { source: 'city', id: user.cityId, name: user.cityName },
+    { source: 'district', id: user.districtId, name: user.districtName },
+    { source: 'family', id: user.familyId, name: user.familyName },
+  ];
+
+  for (const hc of homeChecks) {
+    if (hc.id && activeBlockedMap.has(hc.id)) {
+      const rec = activeBlockedMap.get(hc.id)!;
+      return {
+        locked: true,
+        source: hc.source,
+        scopeId: hc.id,
+        scopeName: rec.name || hc.name || hc.id,
+        reason: rec.reason || `Your ${hc.source} (${rec.name || hc.name || hc.id}) is blocked.`,
+        contactMuted,
+      };
+    }
+  }
+
+  const myEntityIds = new Set<string>();
+  for (const m of entityMembers) {
+    if (m.uid === user.uid && m.status === 'approved') myEntityIds.add(m.entityId);
+  }
+  for (const e of entities) {
+    if (e.createdBy === user.uid || e.leaderUid === user.uid) myEntityIds.add(e.id);
+  }
+
+  for (const entityId of myEntityIds) {
+    if (activeBlockedMap.has(entityId)) {
+      const rec = activeBlockedMap.get(entityId)!;
+      return {
+        locked: true,
+        source: 'group',
+        scopeId: entityId,
+        scopeName: rec.name || entityId,
+        reason: rec.reason || `Your group (${rec.name || entityId}) is blocked.`,
+        contactMuted,
+      };
+    }
+  }
+
+  return { locked: false, contactMuted };
+}
+
+export async function setUserContactMuteStatus(params: {
+  targetUid: string;
+  targetName: string;
+  muted: boolean;
+  actor: UserProfile;
+}): Promise<void> {
+  const ref = doc(db, 'userModeration', params.targetUid);
+  try {
+    const snap = await getDoc(ref);
+    const muteFields: Record<string, unknown> = {
+      displayName: params.targetName.slice(0, 120),
+      contactMuted: Boolean(params.muted),
+      mutedBy: params.actor.uid,
+      mutedByName: params.actor.displayName.slice(0, 120),
+      updatedBy: params.actor.uid,
+      updatedByName: params.actor.displayName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, muteFields);
+    } else {
+      await setDoc(ref, {
+        uid: params.targetUid,
+        status: 'active',
+        frozenUntilMs: 0,
+        ...muteFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `userModeration/${params.targetUid}`);
+  }
+}
+
+export async function sendAdminContactMessage(params: {
+  sender: UserProfile;
+  lockout: EffectiveUserLockout;
+  message: string;
+}): Promise<AdminContactMessage> {
+  if (params.lockout.contactMuted) {
+    throw new Error('You have been muted by Admin and cannot send messages.');
+  }
+  const cleanMsg = params.message.trim().slice(0, 1500);
+  if (cleanMsg.length < 2) {
+    throw new Error('Please write a brief message for Admin.');
+  }
+
+  const id = makeId('admmsg');
+  const aliradaUid = getDisplayUniversalId(params.sender);
+  const payload: Record<string, unknown> = {
+    id,
+    senderUid: params.sender.uid,
+    senderName: params.sender.displayName.slice(0, 120),
+    lockoutSource: params.lockout.source || 'user',
+    lockoutScopeName: (params.lockout.scopeName || params.sender.displayName).slice(0, 140),
+    message: cleanMsg,
+    status: 'open',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.sender.photoURL) payload.senderPhoto = params.sender.photoURL.slice(0, 1000);
+  if (aliradaUid) payload.senderAliradaUid = aliradaUid.slice(0, 64);
+  if (params.lockout.scopeId) payload.lockoutScopeId = params.lockout.scopeId.slice(0, 128);
+  if (params.lockout.reason) payload.blockReason = params.lockout.reason.slice(0, 500);
+
+  try {
+    await setDoc(doc(db, 'adminMessages', id), payload);
+    return {
+      ...(payload as unknown as AdminContactMessage),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `adminMessages/${id}`);
+  }
+}
+
+export async function replyAdminContactMessage(params: {
+  contactMessage: AdminContactMessage;
+  reply: string;
+  actor: UserProfile;
+}): Promise<void> {
+  const cleanReply = params.reply.trim().slice(0, 1500);
+  if (!cleanReply) {
+    throw new Error('Please write a reply before sending.');
+  }
+  try {
+    await updateDoc(doc(db, 'adminMessages', params.contactMessage.id), {
+      adminReply: cleanReply,
+      repliedByUid: params.actor.uid,
+      repliedByName: params.actor.displayName.slice(0, 120),
+      repliedAt: serverTimestamp(),
+      status: 'replied',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `adminMessages/${params.contactMessage.id}`
+    );
+  }
+}
+
